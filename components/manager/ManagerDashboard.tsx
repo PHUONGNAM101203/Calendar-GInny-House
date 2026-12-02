@@ -138,6 +138,9 @@ export default function ManagerDashboard({
   attendanceCorrections,
   overviewTitle,
   shifts,
+  attendanceSummaryStaff,
+  attendanceSummaryRecords,
+  attendanceSummaryShifts,
   spec,
 }: {
   totalStaff: number;
@@ -156,6 +159,12 @@ export default function ManagerDashboard({
   attendanceCorrections: AttendanceCorrectionDetailed[];
   overviewTitle?: string;
   shifts: ShiftOverviewRow[];
+  /** Optional wider read-only slice for Tổng hợp chấm công + detail dialog
+   * (scoped server-side by `view_attendance`), leaving operational stats,
+   * StaffTable, and RequestsOverviewTable bound to the managed group. */
+  attendanceSummaryStaff?: Pick<Profile, "id" | "full_name" | "role" | "secondary_role">[];
+  attendanceSummaryRecords?: Attendance[];
+  attendanceSummaryShifts?: ShiftOverviewRow[];
   /** The page's window spec — `?p=` or `?from=`/`?to=`. */
   spec: OverviewRangeSpec;
 }) {
@@ -273,10 +282,10 @@ export default function ManagerDashboard({
         <CardContent>
           <StaffOverviewTable
             title={overviewTitle}
-            staff={staff}
-            attendance={attendance}
+            staff={attendanceSummaryStaff ?? staff}
+            attendance={attendanceSummaryRecords ?? attendance}
             leaveRequests={leaveRequests}
-            shifts={shifts}
+            shifts={attendanceSummaryShifts ?? shifts}
             spec={spec}
           />
         </CardContent>

@@ -309,6 +309,23 @@ export function canManageAttendanceFor(viewerRole: Role, targetRole: Role, permi
   return hasGroupPermission(permissions, viewerRole, targetRole, "manage_attendance");
 }
 
+// Attendance summary visibility (/manager's "Tổng hợp chấm công" table and
+// its per-person detail popup): ceo/technical see everyone; coo/
+// training_director/hr see target roles granted `view_attendance` in
+// group_permissions (e.g. coo gains read-only visibility of student_affairs
+// and teaching_assistant without widening StaffTable, shift creation, or
+// request approvals). Everyone else is always denied. Mirrors
+// can_view_attendance_summary() in 0096_view_attendance_permission.sql —
+// keep both in sync.
+export function canViewAttendanceSummaryFor(
+  viewerRole: Role,
+  targetRole: Role,
+  permissions: GroupPermissions
+): boolean {
+  if (viewerRole === "ceo" || viewerRole === "technical") return true;
+  return hasGroupPermission(permissions, viewerRole, targetRole, "view_attendance");
+}
+
 // Who can open the /manager page at all: manager-tier roles, plus HR for
 // its own scoped "Nhóm HR" section (HR itself isn't manager-tier — no
 // MANAGER_ROLES/is_manager() access — it just gets a narrow view+approve
