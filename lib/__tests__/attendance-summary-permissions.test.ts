@@ -22,7 +22,7 @@ import {
 import { groupPermissionUpdateSchema } from "@/lib/validations/group-permissions";
 import type { Attendance, Role } from "@/types";
 
-// Mirrors migrations 0047 + 0089 + 0096 (default seeded group_permissions).
+// Mirrors migrations 0047 + 0089 + 0096 + 0097 (default seeded group_permissions).
 function buildSeededPermissions(): Set<string> {
   const perms = new Set<string>();
   const add = (manager: Role, target: Role, permission: GroupPermissionType) => {
@@ -38,13 +38,14 @@ function buildSeededPermissions(): Set<string> {
     "view_calendar",
   ];
 
-  // 0047 seed
+  // 0047 seed (+ production view_calendar for student_affairs)
   for (const target of ["hr", "customer_care", "operations_staff"] as const) {
     for (const p of basePermissions) add("coo", target, p);
   }
   for (const target of ["teacher", "collaborator"] as const) {
     for (const p of basePermissions) add("training_director", target, p);
   }
+  add("training_director", "student_affairs", "view_calendar");
   add("training_director", "teaching_assistant", "view_calendar");
   for (const target of ["student_affairs", "teaching_assistant"] as const) {
     for (const p of basePermissions) add("hr", target, p);
@@ -62,6 +63,11 @@ function buildSeededPermissions(): Set<string> {
   }
   add("coo", "student_affairs", "view_attendance");
   add("coo", "teaching_assistant", "view_attendance");
+
+  // 0097: revoke view_attendance copied from view_calendar-only pairs for training_director
+  // while preserving view_calendar.
+  perms.delete(permKey("training_director", "student_affairs", "view_attendance"));
+  perms.delete(permKey("training_director", "teaching_assistant", "view_attendance"));
 
   return perms;
 }
@@ -180,8 +186,11 @@ describe("canViewAttendanceSummaryFor", () => {
     assert.equal(canViewAttendanceSummaryFor("hr", "customer_care", permissions), false);
   });
 
-  it("blocks Giám Đốc Đào Tạo from Quản sinh and Nhóm vận hành", () => {
+  it("blocks Giám Đốc Đào Tạo from Quản sinh, Trợ giảng, and Nhóm vận hành attendance summaries (while keeping view_calendar)", () => {
     assert.equal(canViewAttendanceSummaryFor("training_director", "student_affairs", permissions), false);
+    assert.equal(canViewAttendanceSummaryFor("training_director", "teaching_assistant", permissions), false);
+    assert.equal(permissions.has(permKey("training_director", "student_affairs", "view_calendar")), true);
+    assert.equal(permissions.has(permKey("training_director", "teaching_assistant", "view_calendar")), true);
     assert.equal(canViewAttendanceSummaryFor("training_director", "hr", permissions), false);
     assert.equal(canViewAttendanceSummaryFor("training_director", "customer_care", permissions), false);
     assert.equal(canViewAttendanceSummaryFor("training_director", "operations_staff", permissions), false);
@@ -280,7 +289,7 @@ describe("server-side scopeAttendanceSummaryForManager", () => {
     assert.equal(teacherRow, undefined);
   });
 
-  it("strips Quản sinh data from Giám Đốc Đào Tạo on the server", () => {
+  it("strips Quản sinh and Trợ giảng data from Giám Đốc Đào Tạo on the server", () => {
     const scoped = scopeAttendanceSummaryForManager({
       viewerRole: "training_director",
       permissions,
@@ -290,9 +299,11 @@ describe("server-side scopeAttendanceSummaryForManager", () => {
     });
 
     assert.equal(scoped.staff.some((s) => s.role === "student_affairs"), false);
-    assert.equal(scoped.attendance.some((a) => a.profile_id === "u-sa"), false);
-    assert.equal(scoped.shifts.some((s) => s.assignee.id === "u-sa"), false);
+    assert.equal(scoped.staff.some((s) => s.role === "teaching_assistant"), false);
+    assert.equal(scoped.attendance.some((a) => a.profile_id === "u-sa" || a.profile_id === "u-ta"), false);
+    assert.equal(scoped.shifts.some((s) => s.assignee.id === "u-sa" || s.assignee.id === "u-ta"), false);
     assert.equal(scoped.staff.some((s) => s.role === "teacher"), true);
+    assert.equal(scoped.staff.some((s) => s.role === "collaborator"), true);
   });
 
   it("returns empty arrays for any non-manager role even if invoked directly", () => {
