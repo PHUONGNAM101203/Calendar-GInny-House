@@ -20,6 +20,10 @@ import {
 } from "@/lib/roles";
 import { getGrantedTargetRolesUnion, getGrantedTargetRoles } from "@/lib/permissions";
 import { getGroupPermissions } from "@/lib/permissions-server";
+import {
+  buildAttendanceOverviewTitle,
+  scopeAttendanceSummaryForManager,
+} from "@/lib/manager-scope";
 import { Card, CardContent } from "@/components/ui/card";
 import ManagerDashboard from "@/components/manager/ManagerDashboard";
 import TechnicalDashboard from "@/components/manager/TechnicalDashboard";
@@ -406,6 +410,14 @@ export default async function ManagerPage({
   const scopedShiftsOverview = rosterRoles
     ? shiftsOverviewList.filter((s) => scopedStaffIds.has(s.assignee.id))
     : shiftsOverviewList;
+  const attendanceSummary = scopeAttendanceSummaryForManager({
+    viewerRole: manager.role,
+    permissions,
+    staff: staffList,
+    attendance: attendanceList,
+    shifts: shiftsOverviewList,
+  });
+  const attendanceOverviewTitle = buildAttendanceOverviewTitle(manager.role, permissions);
   // An unassigned rule (Đợt 3) has nobody to scope against, so it stays
   // visible to every manager who may schedule at all — RLS already refused it
   // to anyone else before it reached this page.
@@ -468,8 +480,11 @@ export default async function ManagerPage({
           swapRequests={scopedSwaps}
           shiftRequests={scopedShiftRequests}
           attendanceCorrections={scopedAttendanceCorrections}
-          overviewTitle={groupMeta ? `Tổng hợp chấm công — ${groupMeta.label}` : undefined}
+          overviewTitle={attendanceOverviewTitle}
           shifts={scopedShiftsOverview}
+          attendanceSummaryStaff={attendanceSummary.staff}
+          attendanceSummaryRecords={attendanceSummary.attendance}
+          attendanceSummaryShifts={attendanceSummary.shifts}
           spec={rangeSpec}
         />
       ) : (

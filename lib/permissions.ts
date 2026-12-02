@@ -16,9 +16,25 @@ export type GroupPermissionType =
   | "approve_swap"
   | "approve_leave"
   | "manage_attendance"
-  | "view_calendar";
+  | "view_calendar"
+  | "view_attendance";
 
 export const GROUP_PERMISSION_TYPES = [
+  "create_shift",
+  "approve_shift_request",
+  "approve_swap",
+  "approve_leave",
+  "manage_attendance",
+  "view_calendar",
+  "view_attendance",
+] as const satisfies readonly GroupPermissionType[];
+
+// Operational & calendar permission types that define a group manager's
+// managed roster (StaffTable, ShiftSeriesSection, RequestsOverviewTable,
+// swaps, shiftsToday). Deliberately excludes `view_attendance`, which is
+// read-only for the Tổng hợp chấm công summary + detail popup and must never
+// widen management, scheduling, or approval scope.
+const ROSTER_PERMISSION_TYPES = [
   "create_shift",
   "approve_shift_request",
   "approve_swap",
@@ -34,6 +50,7 @@ export const GROUP_PERMISSION_LABELS: Record<GroupPermissionType, string> = {
   approve_leave: "Duyệt nghỉ phép / giải trình công",
   manage_attendance: "Sửa chấm công",
   view_calendar: "Xem lịch",
+  view_attendance: "Xem chấm công",
 };
 
 // The 3 manager roles that ever have a group, and the 7 roles that can
@@ -87,13 +104,14 @@ export function getGrantedTargetRoles(
   return roles;
 }
 
-// Union across ALL 6 permission types — used where the codebase needs one
-// "who does this manager have ANY authority over" set (the manager
-// dashboard's staff roster), since there is no dedicated "roster"
-// permission type.
+// Union across the 6 operational/calendar permission types — used where the
+// codebase needs one "who does this manager have ANY management/calendar
+// authority over" set (the manager dashboard's staff roster), since there is
+// no dedicated "roster" permission type. Excludes `view_attendance` so
+// read-only attendance-hours visibility never widens management surfaces.
 export function getGrantedTargetRolesUnion(permissions: GroupPermissions, managerRole: Role): ReadonlySet<Role> {
   const roles = new Set<Role>();
-  for (const type of GROUP_PERMISSION_TYPES) {
+  for (const type of ROSTER_PERMISSION_TYPES) {
     for (const target of getGrantedTargetRoles(permissions, managerRole, type)) roles.add(target);
   }
   return roles;
