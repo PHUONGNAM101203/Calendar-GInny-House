@@ -31,6 +31,9 @@ import {
   deactivateStaffAction,
   createPasswordResetLinkAction,
 } from "@/actions/staff";
+import { resetStaffPasswordAction, resetStaffPinAction } from "@/actions/pin-recovery";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { canResetStaffPassword } from "@/lib/roles";
 import {
   Dialog,
@@ -121,6 +124,7 @@ export default function StaffTable({
                   ) : (
                     <div className="flex flex-wrap gap-2">
                       {canResetPassword && <ResetPasswordButton member={member} />}
+                      {canResetPassword && <ResetPinPasswordButton member={member} />}
                       {canDeactivate && <DeactivateButton member={member} />}
                     </div>
                   )}
@@ -208,6 +212,86 @@ function ResetPasswordButton({ member }: { member: StaffRow }) {
           )}
 
           {!link && !error && <p className="text-sm text-muted-foreground">Đang tạo liên kết...</p>}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+// Đặt lại PIN / mật khẩu trực tiếp (không qua liên kết).
+//
+// "Đặt lại PIN" = XOÁ PIN: lần quên mật khẩu kế tiếp, nhân viên tự đặt PIN
+// mới (chỉ cần đúng email). Mật khẩu tạm do quản lý gõ rồi báo cho nhân viên
+// qua Lark; nhân viên nên đổi ngay ở trang cá nhân.
+function ResetPinPasswordButton({ member }: { member: StaffRow }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [isPending, startTransition] = useTransition();
+
+  function resetPin() {
+    setError("");
+    startTransition(async () => {
+      const result = await resetStaffPinAction(member.id);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      toast.success("Đã xoá PIN. Lần quên mật khẩu tới nhân viên sẽ tự đặt PIN mới.");
+    });
+  }
+
+  function resetPassword() {
+    setError("");
+    startTransition(async () => {
+      const result = await resetStaffPasswordAction({ profile_id: member.id, password });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setPassword("");
+      toast.success("Đã đặt mật khẩu tạm. Hãy báo cho nhân viên qua Lark.");
+    });
+  }
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        PIN &amp; mật khẩu
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>PIN &amp; mật khẩu — {member.full_name}</DialogTitle>
+            <DialogDescription>
+              Xoá PIN để nhân viên tự đặt PIN mới ở lần quên mật khẩu kế tiếp, hoặc đặt mật khẩu tạm.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <Button type="button" variant="outline" className="w-full" disabled={isPending} onClick={resetPin}>
+              Xoá PIN của nhân viên
+            </Button>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`temp-password-${member.id}`}>Mật khẩu tạm</Label>
+              <Input
+                id={`temp-password-${member.id}`}
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                Tối thiểu 8 ký tự, có chữ hoa, chữ thường và chữ số.
+              </p>
+            </div>
+            <Button type="button" className="w-full" disabled={isPending || !password} onClick={resetPassword}>
+              Đặt mật khẩu tạm
+            </Button>
+
+            {error && <p className="text-sm text-destructive">{error}</p>}
+          </div>
         </DialogContent>
       </Dialog>
     </>

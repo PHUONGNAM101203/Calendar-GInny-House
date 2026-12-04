@@ -4,12 +4,12 @@ import { SELF_SIGNUP_ROLES } from "@/lib/roles";
 // Trim + lowercase before the actual email-format check, so " Foo@Bar.com "
 // and "foo@bar.com" are treated as the same address everywhere (matching,
 // Supabase's own auth.users lookup, which is case-insensitive on email).
-const emailField = z.string().trim().toLowerCase().pipe(z.email("Email không hợp lệ"));
+export const emailField = z.string().trim().toLowerCase().pipe(z.email("Email không hợp lệ"));
 
 // Real password rules, not just "6 characters" — length plus a mix of
 // case and digits, matching what Supabase's own auth actually enforces at
 // minimum and what a reasonable employee-facing app should require.
-const passwordField = z
+export const passwordField = z
   .string()
   .min(8, "Mật khẩu tối thiểu 8 ký tự")
   .regex(/[a-z]/, "Mật khẩu cần ít nhất 1 chữ thường")
