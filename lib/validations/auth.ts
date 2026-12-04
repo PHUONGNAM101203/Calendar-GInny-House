@@ -39,8 +39,6 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 
 // Quên mật khẩu: chỉ cần email. Dùng lại emailField để một địa chỉ gõ hoa
 // hay thừa khoảng trắng vẫn khớp đúng tài khoản, giống lúc đăng nhập.
-export const forgotPasswordSchema = z.object({ email: emailField });
-export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 
 // Đặt mật khẩu mới sau khi bấm liên kết khôi phục. Cùng bộ luật mật khẩu với
 // lúc đăng ký — người dùng không nên gặp hai tiêu chuẩn khác nhau cho cùng

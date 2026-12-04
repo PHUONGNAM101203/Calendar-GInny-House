@@ -11,11 +11,16 @@ import {
 } from "@/lib/pin-recovery/flow";
 import { emailKey, fakeStepFor, hashPin, verifyPin } from "@/lib/pin-recovery/pin";
 import { evaluateLock } from "@/lib/pin-recovery/rate-limit";
+import { canResetStaffTarget } from "@/lib/roles";
+import type { Role } from "@/types";
 import { pinField } from "@/lib/validations/pin";
 
 type Fail = { emailKey: string; ip: string; scope: string; at: Date };
 
-function makeStore(users: Record<string, { id: string; deactivated?: boolean }>) {
+function makeStore(
+  users: Record<string, { id: string; deactivated?: boolean; role?: Role }>,
+  opts: { jitter?: boolean } = {}
+) {
   const pins = new Map<string, string>();
   const failures: Fail[] = [];
   const events: { event: RecoveryEvent; userId: string | null; actorId: string | null }[] = [];
@@ -28,6 +33,9 @@ function makeStore(users: Record<string, { id: string; deactivated?: boolean }>)
     },
     async getPinHash(id) {
       return pins.get(id) ?? null;
+    },
+    async getUserRole(id) {
+      return Object.values(users).find((u) => u.id === id)?.role ?? null;
     },
     async insertPinIfAbsent(id, hash) {
       if (pins.has(id)) return false;
@@ -60,6 +68,19 @@ function makeStore(users: Record<string, { id: string; deactivated?: boolean }>)
       passwords.set(id, pw);
     },
   };
+  if (opts.jitter) {
+    // Mô phỏng DB thật: mỗi thao tác là một lượt chờ riêng, các request song
+    // song đan xen ngẫu nhiên giữa "ghi" và "đếm".
+    for (const k of Object.keys(store) as (keyof RecoveryStore)[]) {
+      const fn = store[k] as (...a: never[]) => Promise<unknown>;
+      (store as unknown as Record<string, unknown>)[k] = async (...a: never[]) => {
+        await new Promise((r) => setTimeout(r, Math.random() * 3));
+        const out = await fn(...a);
+        await new Promise((r) => setTimeout(r, Math.random() * 3));
+        return out;
+      };
+    }
+  }
   return {
     store,
     pins,
@@ -80,7 +101,14 @@ async function step(t: ReturnType<typeof makeStore>, email: string, ip = IP) {
 }
 
 const IP = "1.2.3.4";
-const USERS = { "a@x.vn": { id: "u1" }, "off@x.vn": { id: "u2", deactivated: true } };
+const USERS: Record<string, { id: string; deactivated?: boolean; role?: Role }> = {
+  "a@x.vn": { id: "u1", role: "teacher" },
+  "off@x.vn": { id: "u2", deactivated: true, role: "teacher" },
+  "ceo@x.vn": { id: "uc", role: "ceo" },
+  "tech@x.vn": { id: "ut", role: "technical" },
+  "tech2@x.vn": { id: "ut2", role: "technical" },
+  "coo@x.vn": { id: "uo", role: "coo" },
+};
 
 describe("băm / so PIN", () => {
   it("băm khác nhau mỗi lần (salt) và không chứa PIN rõ", async () => {
@@ -371,5 +399,105 @@ describe("giới hạn bước 1 (nhập email) và đặt PIN lần đầu", ()
     }
     const r = await resetPasswordWithPin(t.deps, { email: ghost, ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1" });
     assert.equal(r.ok === false && r.code, "locked");
+  });
+});
+
+describe("quản lý chỉ đặt lại cho người vai thấp hơn", () => {
+  const reset = (t: ReturnType<typeof makeStore>, role: Role, actorId: string, targetId: string) =>
+    resetStaffPassword(t.deps, { actorId, actorRole: role, targetId, password: "Matkhau3", ip: IP });
+  it("Kỹ thuật không đặt được mật khẩu/PIN của CEO, COO, Kỹ thuật khác hay chính mình", async () => {
+    const t = makeStore(USERS);
+    t.pins.set("uc", await hashPin("482913"));
+    for (const target of ["uc", "uo", "ut2", "ut"]) {
+      assert.equal((await reset(t, "technical", "ut", target)).ok, false, target);
+    }
+    const pin = await resetStaffPin(t.deps, { actorId: "ut", actorRole: "technical", targetId: "uc", ip: IP });
+    assert.equal(pin.ok, false);
+    assert.equal(t.pins.has("uc"), true);
+    assert.equal(t.passwords.size, 0);
+  });
+  it("Kỹ thuật đặt được cho giáo viên; CEO đặt được cho mọi người và cho chính mình", async () => {
+    const t = makeStore(USERS);
+    assert.equal((await reset(t, "technical", "ut", "u1")).ok, true);
+    assert.equal((await reset(t, "ceo", "uc", "ut")).ok, true);
+    assert.equal((await reset(t, "ceo", "uc", "uc")).ok, true);
+  });
+  it("không có hồ sơ đích thì từ chối", async () => {
+    const t = makeStore(USERS);
+    assert.equal((await reset(t, "ceo", "uc", "khong-co")).ok, false);
+  });
+  it("canResetStaffTarget: CEO chỉ được CEO đó đặt lại; vai ngoài bậc thang coi là thấp nhất", () => {
+    assert.equal(canResetStaffTarget("ceo", "a", "ceo", "b"), false);
+    assert.equal(canResetStaffTarget("ceo", "a", "ceo", "a"), true);
+    assert.equal(canResetStaffTarget("technical", "a", "receptionist", "b"), true);
+    assert.equal(canResetStaffTarget("hr", "a", "teacher", "b"), false);
+  });
+});
+
+describe("khoá theo email không làm tê liệt nạn nhân", () => {
+  it("20 lần sai của người ngoài không chặn việc đổi PIN khi đã đăng nhập", async () => {
+    const t = makeStore(USERS);
+    t.pins.set("u1", await hashPin("482913"));
+    for (let i = 0; i < 20; i++) {
+      await resetPasswordWithPin(t.deps, { email: "a@x.vn", ip: `9.9.9.${i}`, pin: "111222", password: "Matkhau3" });
+    }
+    const locked = await resetPasswordWithPin(t.deps, { email: "a@x.vn", ip: "8.8.8.8", pin: "482913", password: "Matkhau3" });
+    assert.equal(locked.ok === false && locked.code, "locked");
+    const r = await changeOwnPin(t.deps, {
+      userId: "u1", email: "a@x.vn", ip: IP, newPin: "593024", verifyPassword: async () => true,
+    });
+    assert.equal(r.ok, true);
+  });
+  it("khoá theo email chỉ kéo dài ngắn (5 phút) rồi tự mở", async () => {
+    const t = makeStore(USERS);
+    t.pins.set("u1", await hashPin("482913"));
+    for (let i = 0; i < 20; i++) {
+      await resetPasswordWithPin(t.deps, { email: "a@x.vn", ip: `9.9.9.${i}`, pin: "111222", password: "Matkhau3" });
+    }
+    t.advance(5 * 60 * 1000 + 1000);
+    const r = await resetPasswordWithPin(t.deps, { email: "a@x.vn", ip: "8.8.8.8", pin: "482913", password: "Matkhau3" });
+    assert.equal(r.ok, true);
+  });
+});
+
+// Bắn gần như đồng thời nhưng lệch nhau vài ms, để có cả request đi qua cổng
+// lẫn request bị chặn (nếu bắn đúng cùng tích tắc thì 50 lần ghi xong hết
+// trước khi ai đếm → cả 50 bị chặn, test trở nên tầm thường).
+const stagger = <T,>(fn: () => Promise<T>) =>
+  new Promise<void>((r) => setTimeout(r, Math.random() * 25)).then(fn);
+
+describe("chạy song song: tối đa 5 lần so PIN", () => {
+  const wrong = (t: ReturnType<typeof makeStore>, ip: string) =>
+    resetPasswordWithPin(t.deps, { email: "a@x.vn", ip, pin: "111222", password: "Matkhau3" });
+  it("50 lần thử sai cùng lúc từ một IP: không quá 5 lần được so", async () => {
+    for (let round = 0; round < 5; round++) {
+      const t = makeStore(USERS, { jitter: true });
+      t.pins.set("u1", await hashPin("482913"));
+      const results = await Promise.all(Array.from({ length: 50 }, () => stagger(() => wrong(t, IP))));
+      const compared = results.filter((r) => !r.ok && r.code === "invalid").length;
+      assert.ok(compared <= 5, `lần ${round}: ${compared} lần được so`);
+    }
+  });
+  it("50 lần thử cùng lúc từ 50 IP khác nhau: không quá 20 lần được so", async () => {
+    const t = makeStore(USERS, { jitter: true });
+    t.pins.set("u1", await hashPin("482913"));
+    const results = await Promise.all(Array.from({ length: 50 }, (_, i) => stagger(() => wrong(t, `6.6.6.${i}`))));
+    const compared = results.filter((r) => !r.ok && r.code === "invalid").length;
+    assert.ok(compared <= 20, `${compared} lần được so`);
+  });
+  it("PIN đúng nằm lẫn trong 50 lần sai song song cũng không vượt 5 lần so", async () => {
+    const t = makeStore(USERS, { jitter: true });
+    t.pins.set("u1", await hashPin("482913"));
+    const results = await Promise.all(
+      Array.from({ length: 50 }, (_, i) =>
+        stagger(() =>
+          resetPasswordWithPin(t.deps, {
+            email: "a@x.vn", ip: IP, pin: i === 25 ? "482913" : "111222", password: "Matkhau3",
+          })
+        )
+      )
+    );
+    const compared = results.filter((r) => r.ok || (!r.ok && r.code === "invalid")).length;
+    assert.ok(compared <= 5, `${compared} lần được so`);
   });
 });

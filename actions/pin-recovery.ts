@@ -23,15 +23,15 @@ import type { ActionResult } from "@/types";
 const deps = { store: supabaseRecoveryStore };
 const GENERIC_ERROR = "Có lỗi xảy ra. Vui lòng thử lại sau.";
 
-// IP người gọi cho bộ giới hạn thử. Ưu tiên x-real-ip (nginx đặt bằng
-// `proxy_set_header X-Real-IP $remote_addr` nên client không giả được); chỉ khi
-// không có mới lấy phần tử đầu của x-forwarded-for — header này giả được nếu
-// proxy chỉ NỐI THÊM vào. Vì thế còn có trần riêng theo email
-// (lib/pin-recovery/rate-limit.ts). Cần kiểm cấu hình proxy khi deploy.
+// IP người gọi cho bộ giới hạn thử. CHỈ tin x-real-ip: Caddy trên VPS ghi đè
+// header này bằng địa chỉ kết nối thật (`header_up X-Real-IP {remote_host}`)
+// nên client không giả được. Không đọc x-forwarded-for (client tự thêm được).
+// Thiếu header thì dùng MỘT khoá cố định: mọi request như vậy dùng chung bộ
+// đếm, không bao giờ được bỏ qua giới hạn.
+const NO_IP_KEY = "no-ip";
 async function clientIp(): Promise<string> {
   const h = await headers();
-  const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return h.get("x-real-ip")?.trim() || forwarded || "unknown";
+  return h.get("x-real-ip")?.trim() || NO_IP_KEY;
 }
 
 // Bước 1: email → hiện ô nhập PIN hay ô đặt PIN mới. Không bao giờ trả PIN

@@ -39,6 +39,14 @@ const { data: created, error: createError } = await supabaseAdmin.auth.admin.cre
 });
 if (createError || !created.user) throw createError ?? new Error("không tạo được user");
 const userId = created.user.id;
+// Người làm (quản lý) thật: nhật ký có khoá ngoại tới auth.users.
+const { data: actor, error: actorError } = await supabaseAdmin.auth.admin.createUser({
+  email: `e2e-actor-${Date.now()}@example.test`,
+  password: "Banđầu1",
+  email_confirm: true,
+});
+if (actorError || !actor.user) throw actorError ?? new Error("không tạo được actor");
+const actorId = actor.user.id;
 
 try {
   // 1) Chưa có PIN → đặt PIN + mật khẩu mới
@@ -110,7 +118,7 @@ try {
   // 6) Quản lý đặt lại = xoá PIN
   const denied = await resetStaffPin(deps, { actorId: userId, actorRole: "teacher", targetId: userId, ip: IP });
   assert.equal(denied.ok, false);
-  const reset = await resetStaffPin(deps, { actorId: userId, actorRole: "technical", targetId: userId, ip: IP });
+  const reset = await resetStaffPin(deps, { actorId: actorId, actorRole: "technical", targetId: userId, ip: IP });
   assert.equal(reset.ok, true);
   assert.equal(await stepOf(email), "set_pin");
   log("quản lý xoá PIN → quay về đặt PIN mới; vai trò khác bị từ chối");
@@ -135,6 +143,36 @@ try {
   assert.ok(results.indexOf("locked") <= 5);
   log("nhập email: quá 5 lần trong 15 phút thì bị khoá");
 
+  // 7c) Đua song song trên Postgres thật: 50 lần thử PIN sai cùng lúc → tối đa 5
+  // lần được so (phần còn lại bị khoá). Dùng IP riêng để không dính các bước trước.
+  const raceIp = "10.9.9.9";
+  const race = await Promise.all(
+    Array.from({ length: 50 }, () =>
+      resetPasswordWithPin(deps, { email, ip: raceIp, pin: "111222", password: "Matkhau9" })
+    )
+  );
+  const compared = race.filter((r) => !r.ok && r.code === "invalid").length;
+  console.log(`  đua 50 request song song: ${compared} lần được so, ${race.length - compared} bị chặn`);
+  assert.ok(compared <= 5);
+  log("50 lần thử song song trên Postgres thật: tối đa 5 lần được so");
+
+  // 7d) Đặt lại mật khẩu đăng xuất phiên cũ (refresh token cũ hết dùng được)
+  await supabaseAdmin.from("password_recovery_attempts").delete().eq("email_key", (await import("@/lib/pin-recovery/pin")).emailKey(email));
+  const old = anon();
+  const login = await old.auth.signInWithPassword({ email, password: "Matkhau3" });
+  const oldRefresh = login.data.session?.refresh_token;
+  assert.ok(oldRefresh);
+  await supabaseRecoveryStore.updatePassword(userId, "Matkhau7");
+  const refreshed = await anon().auth.refreshSession({ refresh_token: oldRefresh! });
+  assert.ok(refreshed.error, "phiên cũ vẫn làm mới được");
+  assert.equal(await canLogin("Matkhau7"), true);
+  log("đặt lại mật khẩu → phiên cũ bị đăng xuất, mật khẩu mới đăng nhập được");
+
+  // 7e) Hàm thu hồi phiên không gọi được bằng anon/authenticated
+  const rpcRevokeAnon = await anon().rpc("pin_recovery_revoke_sessions", { p_user_id: userId });
+  assert.ok(rpcRevokeAnon.error);
+  log("pin_recovery_revoke_sessions: anon không gọi được");
+
   // 8) Email lạ: không lộ
   const ghost = await resetPasswordWithPin(deps, { email: "nobody@example.test", ip: IP, pin: "000001", confirmPin: "000001", password: "Khac12345" });
   assert.equal(ghost.ok, false);
@@ -142,4 +180,5 @@ try {
   console.log("E2E PIN: TẤT CẢ ĐẠT");
 } finally {
   await supabaseAdmin.auth.admin.deleteUser(userId);
+  await supabaseAdmin.auth.admin.deleteUser(actorId);
 }

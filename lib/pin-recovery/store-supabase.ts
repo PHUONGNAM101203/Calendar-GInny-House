@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import type { RecoveryStore } from "@/lib/pin-recovery/flow";
+import type { Role } from "@/types";
 
 // Bản thật của RecoveryStore: chỉ chạy ở server với service role. Các bảng
 // password_recovery_* bị chặn hoàn toàn với anon/authenticated (migration 0098).
@@ -24,6 +25,14 @@ export const supabaseRecoveryStore: RecoveryStore = {
       "get pin"
     );
     return row?.pin_hash ?? null;
+  },
+
+  async getUserRole(userId) {
+    const row = must(
+      await supabaseAdmin.from("profiles").select("role").eq("id", userId).maybeSingle(),
+      "get role"
+    );
+    return (row?.role as Role | undefined) ?? null;
   },
 
   async insertPinIfAbsent(userId, hash) {
@@ -88,5 +97,10 @@ export const supabaseRecoveryStore: RecoveryStore = {
   async updatePassword(userId, password) {
     const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password });
     if (error) throw new Error(`update password: ${error.message}`);
+    // Đăng xuất mọi phiên cũ: kẻ đang giữ phiên bị lộ không còn làm mới được
+    // token. (Access token đang sống hết hạn theo thời hạn JWT.) Lỗi ở bước
+    // này không được làm hỏng việc đặt lại mật khẩu đã thành công.
+    const revoke = await supabaseAdmin.rpc("pin_recovery_revoke_sessions", { p_user_id: userId });
+    if (revoke.error) console.error("revoke sessions failed", revoke.error.message);
   },
 };

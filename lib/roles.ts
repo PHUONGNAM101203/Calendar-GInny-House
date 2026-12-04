@@ -355,6 +355,27 @@ export function canResetStaffPassword(role: Role): boolean {
   return role === "ceo" || role === "technical";
 }
 
+// Đặt lại mật khẩu/PIN cho một người cụ thể: người làm phải có quyền chung
+// (canResetStaffPassword) VÀ đối tượng phải có vai thấp hơn hẳn trong
+// ROLE_HIERARCHY. Không ai đặt lại được cho CEO, ngoại trừ chính CEO — nếu
+// không, một tài khoản Kỹ thuật bị lộ sẽ chiếm được mọi tài khoản. Vai không
+// nằm trong ROLE_HIERARCHY (vd. lễ tân) coi như thấp nhất.
+export function canResetStaffTarget(
+  actorRole: Role,
+  actorId: string,
+  targetRole: Role,
+  targetId: string
+): boolean {
+  if (!canResetStaffPassword(actorRole)) return false;
+  if (actorRole === "ceo" && (targetRole === "ceo" ? actorId === targetId : true)) return true;
+  if (targetRole === "ceo") return false;
+  const rank = (r: Role) => {
+    const i = ROLE_HIERARCHY.indexOf(r);
+    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return rank(targetRole) > rank(actorRole);
+}
+
 // Who edits the national-holiday list (table `holidays`, 0080). Deliberately
 // narrower than isManagerRole(): a holiday is a company-wide, calendar-wide
 // fact, not a per-group one, so COO/Giám Đốc Đào Tạo/HR get no say. Mirrors

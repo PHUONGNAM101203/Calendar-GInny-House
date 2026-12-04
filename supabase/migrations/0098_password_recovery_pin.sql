@@ -92,3 +92,20 @@ $$;
 revoke all on function public.pin_recovery_find_user(text) from public;
 revoke all on function public.pin_recovery_find_user(text) from anon, authenticated;
 grant execute on function public.pin_recovery_find_user(text) to service_role;
+
+-- Đăng xuất mọi phiên của một người sau khi đặt lại mật khẩu (admin.signOut của
+-- supabase-js cần JWT của người đó, không nhận user id). Xoá phiên cùng refresh
+-- token: phiên cũ không làm mới được nữa. Cùng quy tắc khoá quyền như trên.
+create or replace function public.pin_recovery_revoke_sessions(p_user_id uuid)
+returns void
+language sql
+security definer
+set search_path = public, auth
+as $$
+  delete from auth.refresh_tokens where user_id::text = p_user_id::text;
+  delete from auth.sessions where user_id = p_user_id;
+$$;
+
+revoke all on function public.pin_recovery_revoke_sessions(uuid) from public;
+revoke all on function public.pin_recovery_revoke_sessions(uuid) from anon, authenticated;
+grant execute on function public.pin_recovery_revoke_sessions(uuid) to service_role;
