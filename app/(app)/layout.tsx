@@ -1,6 +1,6 @@
 import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
-import { isManagerRole } from "@/lib/roles";
+import { isLeaveApprover, isManagerRole, isShiftRequestApprover } from "@/lib/roles";
 import {
   buildNotifications,
   mapStoredNotifications,
@@ -8,13 +8,13 @@ import {
   type StoredNotification,
 } from "@/lib/notifications";
 import { getGroupPermissions } from "@/lib/permissions-server";
+import {
+  getPendingAttendanceCorrections,
+  getPendingLeaveRequestsForBell,
+  getPendingShiftRequests,
+  getPendingShiftSwaps,
+} from "@/lib/calendar-data";
 import AppHeader from "@/components/layout/AppHeader";
-import type {
-  AttendanceCorrectionDetailed,
-  LeaveRequestDetailed,
-  ShiftRequestDetailed,
-  SwapRequestDetailed,
-} from "@/types";
 
 export default async function AppShellLayout({
   children,
@@ -23,41 +23,33 @@ export default async function AppShellLayout({
 }) {
   const profile = await requireProfile();
   const isManager = isManagerRole(profile.role);
+  // Matches `buildNotifications()` gating exactly: front-line staff can never
+  // receive pending leave, attendance-correction, or shift-request approval
+  // items in the bell, so skip those queries completely instead of scanning
+  // resolved rows and discarding them.
+  const seesPendingApprovals = isManager || isLeaveApprover(profile.role);
+  const canApproveShiftRequests = isShiftRequestApprover(profile.role);
   const supabase = await createClient();
 
   const [
-    { data: swaps },
-    { data: leaves },
-    { data: shiftRequests },
-    { data: attendanceCorrections },
+    swaps,
+    leaves,
+    shiftRequests,
+    attendanceCorrections,
     { data: storedNotifications },
-    // Joined to the batch rather than awaited after it: buildNotifications
-    // needs it, but the query itself depends on none of these, so awaiting it
-    // separately cost every page view an extra serialized round-trip.
+    // Memoised per request via React `cache()` (never cross-request cached).
     permissions,
   ] = await Promise.all([
-    supabase
-      .from("shift_swap_requests")
-      .select(
-        "*, requester:profiles!requester_id(id, full_name), target:profiles!target_id(id, full_name), requester_shift:shifts!requester_shift_id(id, start_at, end_at), target_shift:shifts!target_shift_id(id, start_at, end_at)"
-      )
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("leave_requests")
-      .select("*, profile:profiles!profile_id(id, full_name)")
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("shift_requests")
-      .select("*, profile:profiles!profile_id(id, full_name)")
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("attendance_corrections")
-      .select("*, profile:profiles!profile_id(id, full_name)")
-      .order("created_at", { ascending: false })
-      .limit(15),
+    // Shared per request with `/calendar` via React `cache()` and filtered to
+    // `status = 'pending'`.
+    getPendingShiftSwaps(),
+    seesPendingApprovals ? getPendingLeaveRequestsForBell() : Promise.resolve([]),
+    canApproveShiftRequests
+      ? getPendingShiftRequests(profile.id, profile.role)
+      : Promise.resolve([]),
+    seesPendingApprovals
+      ? getPendingAttendanceCorrections(profile.id, profile.role)
+      : Promise.resolve([]),
     // The stored half of the bell (0077) — shift assigned/changed/deleted and
     // the two attendance-cron events, which no request table can express.
     // The .eq is belt-and-braces: policy notifications_select_own already
@@ -90,10 +82,10 @@ export default async function AppShellLayout({
   const notifications = mergeNotifications(
     buildNotifications({
       profile,
-      swaps: (swaps as SwapRequestDetailed[]) ?? [],
-      leaves: (leaves as LeaveRequestDetailed[]) ?? [],
-      shiftRequests: (shiftRequests as ShiftRequestDetailed[]) ?? [],
-      attendanceCorrections: (attendanceCorrections as AttendanceCorrectionDetailed[]) ?? [],
+      swaps,
+      leaves,
+      shiftRequests,
+      attendanceCorrections,
       permissions,
     }),
     mapStoredNotifications((storedNotifications as StoredNotification[]) ?? [])

@@ -8,43 +8,76 @@ import {
   type LeaveRequestWithRole,
   type AttendanceWithProfileRole,
 } from "@/lib/calendar";
-import { canCreateShiftDirectly, canSeeAllCalendars } from "@/lib/roles";
+import { canAccessManagerPage, canCreateShiftDirectly, canSeeAllCalendars } from "@/lib/roles";
+import { scopePermissionsForRole } from "@/lib/permissions";
 import { getGroupPermissions } from "@/lib/permissions-server";
 import { getBranches } from "@/lib/branches";
+import { getHolidays } from "@/lib/holidays";
+import {
+  getPendingAttendanceCorrections,
+  getPendingShiftRequests,
+  getPendingShiftSwaps,
+} from "@/lib/calendar-data";
 import ShiftCalendarLoader from "@/components/calendar/ShiftCalendarLoader";
 import type {
-  AttendanceCorrectionDetailed,
   CustomCalendar,
   CustomEvent,
-  Holiday,
   Profile,
   SharedCustomCalendar,
-  ShiftRequestDetailed,
   ShiftSlotDetailed,
   ShiftWithAssignee,
-  SwapRequestDetailed,
 } from "@/types";
 
-// Same joined shape as swaps/page.tsx and manager/page.tsx's SELECT — the
-// calendar's swap query used to be a bare `select("*")`, which meant the
-// pending-swap indicator on a shift had no requester/target names to show
-// in a detail dialog. Upgrading it here lets ShiftDetailDialog and the new
-// "Cần xét duyệt" sidebar section render names instead of raw ids.
-const SWAP_SELECT = `
-  *,
-  requester:profiles!requester_id(id, full_name, role),
-  target:profiles!target_id(id, full_name, role),
-  requester_shift:shifts!requester_shift_id(id, start_at, end_at),
-  target_shift:shifts!target_shift_id(id, start_at, end_at)
-`;
+// Explicit column lists — omit unused audit/cron columns (`created_at`,
+// `updated_at`, `shift_request_id`, `late_checkin_notified_at`,
+// `stale_checkout_notified_at`, `auto_closed_at`) to shrink PostgREST JSON
+// transfer and RSC Flight payload.
+const SHIFTS_SELECT =
+  "id, branch_id, assignee_id, start_at, end_at, note, created_by, shift_type, covering_role, series_id, assignee:profiles!assignee_id(id, full_name, color, role)";
+
+const ATTENDANCE_SELECT =
+  "id, profile_id, branch_id, shift_id, check_in_at, check_out_at, created_at, profile:profiles!profile_id(id, full_name, role)";
+
+const LEAVE_SELECT =
+  "id, profile_id, branch_id, start_date, end_date, reason, status, request_type, start_time, end_time, responder_id, resolved_at, created_at, profile:profiles!profile_id(id, full_name, role)";
+
+const SHIFT_SLOTS_SELECT =
+  "id, branch_id, series_id, shift_type, note, start_at, end_at, created_by, created_at, branch:branches!branch_id(id, name)";
+
+// Collapses 3 per-user preference tables (`calendar_follows`,
+// `branch_color_overrides`, `custom_calendars`) into a single PostgREST
+// request via explicit FK hints, cutting 2 HTTPS/TLS round-trips on every
+// calendar load while keeping RLS active on every table and guaranteeing
+// immediate read-your-own-writes across replicas.
+const USER_CALENDAR_PREFS_SELECT =
+  "id, calendar_follows!calendar_follows_follower_id_fkey(followee_id, color, followed), branch_color_overrides!branch_color_overrides_profile_id_fkey(branch_key, color), custom_calendars!custom_calendars_owner_id_fkey(id, owner_id, name, color, is_shared, created_at)";
+
+type UserCalendarPrefsRow = {
+  id: string;
+  calendar_follows: { followee_id: string; color: string | null; followed: boolean }[] | null;
+  branch_color_overrides: { branch_key: string; color: string }[] | null;
+  custom_calendars: CustomCalendar[] | null;
+};
+
+type RawBranchMemberRow = Pick<
+  Profile,
+  "id" | "full_name" | "role" | "secondary_role" | "covers_reception"
+> & {
+  profile_branches: { branch_id: string }[];
+};
 
 export default async function CalendarPage({
   searchParams,
 }: {
   searchParams: Promise<{ date?: string; view?: string }>;
 }) {
-  const profile = await requireProfile();
-  const params = await searchParams;
+  const [profile, params, headerStore, cookieStore, supabase] = await Promise.all([
+    requireProfile(),
+    searchParams,
+    headers(),
+    cookies(),
+    createClient(),
+  ]);
 
   // parse(), not new Date(params.date) — the latter reads "yyyy-MM-dd" as
   // UTC midnight, which the client's useCalendarNav no longer does (see
@@ -74,148 +107,116 @@ export default async function CalendarPage({
   // render, so every visit after the very first one (the overwhelming
   // majority, for a tool staff open daily) gets the correct default with no
   // flash — including tablets, which the UA string alone can never tell us.
-  const userAgent = (await headers()).get("user-agent") ?? "";
+  const userAgent = headerStore.get("user-agent") ?? "";
   const isMobileUa = /Android|iPhone|iPod|Windows Phone|webOS|BlackBerry/i.test(userAgent);
-  const isCompactHint = (await cookies()).get("cal_compact")?.value === "1";
+  const isCompactHint = cookieStore.get("cal_compact")?.value === "1";
   const view = (params.view as CalendarView) || (isMobileUa || isCompactHint ? "day" : "week");
   const { start, end } = getVisibleRange(date, view);
 
-  const supabase = await createClient();
   const canFollowAll = canSeeAllCalendars();
+  const canManageShifts = canCreateShiftDirectly(profile.role);
+
+  let leaveQuery = supabase
+    .from("leave_requests")
+    .select(LEAVE_SELECT)
+    .in("status", ["pending", "approved"])
+    .lte("start_date", format(end, "yyyy-MM-dd"))
+    .gte("end_date", format(start, "yyyy-MM-dd"));
+  // Front-line roles can only see their own leave rows under
+  // `leave_select_own_or_manager`; naming `profile_id` explicitly lets
+  // Postgres use `leave_profile_idx` and short-circuit RLS.
+  if (!canAccessManagerPage(profile.role)) {
+    leaveQuery = leaveQuery.eq("profile_id", profile.id);
+  }
 
   const [
     { data: shifts },
-    { data: pendingSwaps },
+    pendingSwaps,
     { data: branchMembers },
-    { data: follows },
+    { data: userPrefsData },
     { data: attendance },
     { data: leaveRequests },
     branches,
-    { data: customCalendars },
     { data: sharedCalendars },
-    { data: customEvents },
-    { data: branchColorRows },
-    { data: shiftRequests },
-    { data: attendanceCorrections },
-    { data: holidays },
+    shiftRequests,
+    attendanceCorrections,
+    holidays,
     { data: shiftSlots },
-    // Joined to the batch rather than awaited above it: it depends on none of
-    // these queries, so awaiting it first cost every page view an extra
-    // serialized round-trip.
     permissions,
   ] = await Promise.all([
     supabase
       .from("shifts")
-      .select("*, assignee:profiles!assignee_id(id, full_name, color, role)")
+      .select(SHIFTS_SELECT)
       .gte("start_at", start.toISOString())
       .lte("start_at", end.toISOString())
       .order("start_at"),
-    // shift_swap_requests RLS (swaps_select_branch) is visibility-scoped,
-    // not approval-scoped — same broad set already used for the shift-level
-    // pendingSwap indicator, joined so both that indicator's dialog and the
-    // sidebar can show requester/target names.
-    supabase.from("shift_swap_requests").select(SWAP_SELECT).eq("status", "pending"),
+    // Shared per-request with `app/(app)/layout.tsx` via React `cache()`.
+    getPendingShiftSwaps(),
+    // Kept live (never cross-request cached) because role/branch edits feed
+    // authorization UI (`creatableBranchMembers`, `requestableBranches`) and
+    // must reflect immediately across all Node replicas.
     supabase
       .from("profiles")
       .select("id, full_name, role, secondary_role, covers_reception, profile_branches(branch_id)")
-      // Excludes the daily audit routine's dedicated login (0054) from the
-      // sidebar's follow-color groups — it's not a real employee.
       .eq("is_monitoring_account", false)
       .order("full_name"),
-    canFollowAll
-      ? supabase.from("calendar_follows").select("followee_id, color, followed").eq("follower_id", profile.id)
-      : Promise.resolve({ data: [] }),
+    supabase
+      .from("profiles")
+      .select(USER_CALENDAR_PREFS_SELECT)
+      .eq("id", profile.id)
+      .single(),
     // RLS (can_view_profile) already limits this to what the viewer can
     // see — own records, or their group/all for the manager-tier roles.
     // profile.role added so AttendanceDetailDialog can gate edit/delete
     // buttons with canManageAttendanceFor (see AttendanceWithProfileRole).
     supabase
       .from("attendance")
-      .select("*, profile:profiles!profile_id(id, full_name, role)")
+      .select(ATTENDANCE_SELECT)
       .gte("check_in_at", start.toISOString())
       .lte("check_in_at", end.toISOString()),
-    // profile.role added (beyond the base LeaveRequestDetailed shape) so
-    // the "Cần xét duyệt" sidebar can gate each row with canApproveLeaveFor
-    // — see LeaveRequestWithRole in lib/calendar.ts.
-    supabase
-      .from("leave_requests")
-      .select("*, profile:profiles!profile_id(id, full_name, role)")
-      .in("status", ["pending", "approved"])
-      .lte("start_date", format(end, "yyyy-MM-dd"))
-      .gte("end_date", format(start, "yyyy-MM-dd")),
+    leaveQuery,
     getBranches(),
-    supabase.from("custom_calendars").select("*").eq("owner_id", profile.id),
-    // Every calendar shared company-wide, with its owner's name and whether
-    // the viewer already subscribed — feeds both the browse dialog and the
-    // subscribed-calendar rows in the sidebar. A SECURITY DEFINER RPC rather
-    // than a profiles join, see 0081.
+    // Kept live (no cross-request cache) so sharing/unsharing a calendar
+    // reflects immediately across all Node replicas.
     supabase.rpc("list_shared_custom_calendars"),
-    // custom_events_select (0081) is owner-OR-shared, so this returns events
-    // from every shared calendar, not just the viewer's own. Narrowed to
-    // own ∪ subscribed below — an unsubscribed shared calendar must not paint.
-    supabase
-      .from("custom_events")
-      .select("*")
-      .lte("start_at", end.toISOString())
-      .gte("end_at", start.toISOString()),
-    supabase.from("branch_color_overrides").select("branch_key, color").eq("profile_id", profile.id),
-    // shift_requests_select RLS already scopes to profile_id = viewer OR
-    // can_approve_shift_request(profile_id) — exactly the "own ∪
-    // approvable" shape this page needs, no app-level filtering required.
-    supabase
-      .from("shift_requests")
-      .select(
-        "*, profile:profiles!profile_id(id, full_name, role), branch:branches!branch_id(id, name), replaced_shift:shifts!replaces_shift_id(start_at, end_at)"
-      )
-      .eq("status", "pending")
-      .order("created_at", { ascending: false }),
-    // attendance_corrections_select RLS is can_view_profile-scoped
-    // (visibility), broader than approval rights — used as-is for the
-    // pending-correction badge on attendance events; narrowed further
-    // client-side for the sidebar/dialog approve buttons.
-    supabase
-      .from("attendance_corrections")
-      .select("*, profile:profiles!profile_id(id, full_name, role), shift:shifts!shift_id(id, start_at, end_at), attendance:attendance!attendance_id(id, check_in_at, check_out_at)")
-      .eq("status", "pending")
-      .order("created_at", { ascending: false }),
-    // Unfiltered on purpose. The table is ~34 rows of national holidays, so
-    // range-scoping it would save nothing measurable while introducing a real
-    // failure mode: the client re-derives its own visible range on nav, and a
-    // server-side window narrower than the client's would blank out a banner
-    // until the round trip landed. toHolidayEvents does the range filtering.
-    //
-    // Also deliberately NOT wrapped in unstable_cache the way getBranches() is
-    // — nothing in this repo ever calls revalidateTag, so a cached read would
-    // leave an edit invisible for up to an hour, which is precisely the
-    // problem this feature exists to fix.
-    supabase.from("holidays").select("*").order("start_date"),
+    // Shared per-request with `app/(app)/layout.tsx` + `profile_id`-scoped
+    // for non-approvers so RLS short-circuits without scanning `profiles`.
+    getPendingShiftRequests(profile.id, profile.role),
+    // Shared per-request with `app/(app)/layout.tsx` + `profile_id`-scoped
+    // for front-line roles so RLS short-circuits without per-row calls.
+    getPendingAttendanceCorrections(profile.id, profile.role),
+    // Display-only national holidays (60s TTL, throws on DB error).
+    getHolidays(),
     // Ô ca trống chưa gán người (0079). Skipped entirely for anyone who cannot
     // act on them: shift_slots_select_manager would return an empty set for
     // staff anyway, so this saves the round trip rather than adding a security
     // check — the RLS policy remains the boundary.
-    canCreateShiftDirectly(profile.role)
+    canManageShifts
       ? supabase
           .from("shift_slots")
-          .select("*, branch:branches!branch_id(id, name)")
+          .select(SHIFT_SLOTS_SELECT)
           .gte("start_at", start.toISOString())
           .lte("start_at", end.toISOString())
           .order("start_at")
       : Promise.resolve({ data: [] }),
+    // Per-request `cache()` only (never cross-request cached) so permission
+    // grants/revocations take effect immediately on all replicas.
     getGroupPermissions(),
   ]);
 
-  const followRows =
-    (follows as { followee_id: string; color: string | null; followed: boolean }[] | null) ?? [];
+  const userPrefs = userPrefsData as UserCalendarPrefsRow | null;
+  const followRows = canFollowAll ? (userPrefs?.calendar_follows ?? []) : [];
   // Color is kept even for someone the viewer has since unfollowed — only
   // "followed" rows count toward what's actually shown/ticked.
   const followColors = Object.fromEntries(
     followRows.filter((f) => f.color).map((f) => [f.followee_id, f.color as string])
   );
+
   // A subscribed calendar sits in the same "Lịch khác" list as an owned one
   // and honours the same show/hide checkbox; CustomCalendarRow tells the two
   // apart by owner_id to decide which affordances to render.
   const sharedRows = (sharedCalendars as SharedCustomCalendar[] | null) ?? [];
-  const ownedCalendars = (customCalendars as CustomCalendar[] | null) ?? [];
+  const ownedCalendars = userPrefs?.custom_calendars ?? [];
   const subscribedCalendars: CustomCalendar[] = sharedRows
     .filter((c) => c.is_subscribed && c.owner_id !== profile.id)
     .map((c) => ({
@@ -227,28 +228,36 @@ export default async function CalendarPage({
       created_at: c.created_at,
     }));
   const visibleCalendars = [...ownedCalendars, ...subscribedCalendars];
-  const visibleCalendarIds = new Set(visibleCalendars.map((c) => c.id));
-  const visibleCustomEvents = ((customEvents as CustomEvent[] | null) ?? []).filter((e) =>
-    visibleCalendarIds.has(e.calendar_id)
-  );
+  const visibleCalendarIds = visibleCalendars.map((c) => c.id);
+
+  // Only query `custom_events` when the viewer actually owns or subscribes to
+  // at least one custom calendar — avoids an empty round-trip on every load.
+  const visibleCustomEvents: CustomEvent[] =
+    visibleCalendarIds.length > 0
+      ? (((
+          await supabase
+            .from("custom_events")
+            .select("id, calendar_id, title, start_at, end_at, all_day, created_at")
+            .in("calendar_id", visibleCalendarIds)
+            .lte("start_at", end.toISOString())
+            .gte("end_at", start.toISOString())
+        ).data as CustomEvent[] | null) ?? [])
+      : [];
 
   const branchColors = Object.fromEntries(
-    ((branchColorRows as { branch_key: string; color: string }[] | null) ?? []).map((r) => [
-      r.branch_key,
-      r.color,
-    ])
+    (userPrefs?.branch_color_overrides ?? []).map((r) => [r.branch_key, r.color])
   );
 
   return (
     <ShiftCalendarLoader
       defaultView={view}
-      shifts={(shifts as ShiftWithAssignee[]) ?? []}
-      pendingSwaps={(pendingSwaps as SwapRequestDetailed[]) ?? []}
-      attendance={(attendance as AttendanceWithProfileRole[]) ?? []}
-      leaveRequests={(leaveRequests as LeaveRequestWithRole[]) ?? []}
-      shiftRequests={(shiftRequests as ShiftRequestDetailed[]) ?? []}
-      attendanceCorrections={(attendanceCorrections as AttendanceCorrectionDetailed[]) ?? []}
-      holidays={(holidays as Holiday[]) ?? []}
+      shifts={(shifts as unknown as ShiftWithAssignee[]) ?? []}
+      pendingSwaps={pendingSwaps}
+      attendance={(attendance as unknown as AttendanceWithProfileRole[]) ?? []}
+      leaveRequests={(leaveRequests as unknown as LeaveRequestWithRole[]) ?? []}
+      shiftRequests={shiftRequests}
+      attendanceCorrections={attendanceCorrections}
+      holidays={holidays}
       shiftSlots={(shiftSlots as unknown as ShiftSlotDetailed[]) ?? []}
       branches={branches}
       customCalendars={visibleCalendars}
@@ -258,14 +267,8 @@ export default async function CalendarPage({
       currentUserName={profile.full_name}
       currentUserRole={profile.role}
       currentUserCoversReception={profile.covers_reception}
-      canManageShifts={canCreateShiftDirectly(profile.role)}
-      branchMembers={(
-        (branchMembers as
-          | (Pick<Profile, "id" | "full_name" | "role" | "secondary_role" | "covers_reception"> & {
-              profile_branches: { branch_id: string }[];
-            })[]
-          | null) ?? []
-      ).map((m) => ({
+      canManageShifts={canManageShifts}
+      branchMembers={((branchMembers as RawBranchMemberRow[] | null) ?? []).map((m) => ({
         id: m.id,
         full_name: m.full_name,
         role: m.role,
@@ -277,7 +280,7 @@ export default async function CalendarPage({
       followedIds={followRows.filter((f) => f.followed).map((f) => f.followee_id)}
       followColors={followColors}
       branchColors={branchColors}
-      permissions={permissions}
+      permissions={scopePermissionsForRole(permissions, profile.role)}
     />
   );
 }

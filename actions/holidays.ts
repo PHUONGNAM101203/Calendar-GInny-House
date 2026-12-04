@@ -1,7 +1,8 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { requireProfile } from "@/lib/auth";
+import { HOLIDAYS_CACHE_TAG } from "@/lib/holidays";
 import { canManageHolidays } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
 import { holidaySchema, holidayUpdateSchema } from "@/lib/validations/holiday";
@@ -29,6 +30,7 @@ function mapHolidayError(message: string): string {
 // this table, so both have to be refreshed — unlike group-permissions, whose
 // editor owns its own optimistic state. Here the list IS the server data.
 function revalidateHolidayPaths() {
+  updateTag(HOLIDAYS_CACHE_TAG);
   revalidatePath("/calendar");
   revalidatePath("/manager");
 }

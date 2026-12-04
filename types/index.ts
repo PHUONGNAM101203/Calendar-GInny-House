@@ -362,9 +362,9 @@ export type Holiday = {
   half_day: boolean;
   start_time: string | null;
   note: string | null;
-  created_by: string | null;
-  created_at: string;
-  updated_at: string;
+  created_by?: string | null;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type ActionResult<T = undefined> =

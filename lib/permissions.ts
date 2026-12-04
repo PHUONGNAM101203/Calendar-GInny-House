@@ -116,3 +116,18 @@ export function getGrantedTargetRolesUnion(permissions: GroupPermissions, manage
   }
   return roles;
 }
+
+// Narrows the org-wide permission set down to entries where `managerRole ===
+// role`. Client surfaces like `/calendar` only ever evaluate `can*For(
+// currentUserRole, targetRole, permissions)` — ceo/technical short-circuit
+// before consulting the set, and front-line roles never appear as a manager
+// key — so filtering server-side avoids serializing all 76 entries into RSC
+// props on every render.
+export function scopePermissionsForRole(permissions: GroupPermissions, role: Role): GroupPermissions {
+  const prefix = `${role}:`;
+  const scoped = new Set<string>();
+  for (const entry of permissions) {
+    if (entry.startsWith(prefix)) scoped.add(entry);
+  }
+  return scoped;
+}

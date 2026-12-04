@@ -12,15 +12,17 @@ import type { Role } from "@/types";
 // lib/roles.ts or any "use client" file (see lib/permissions.ts's header
 // comment for why that broke production once already).
 //
-// Wrapped in React's cache() — same per-request memoisation lib/auth.ts's
-// getSessionProfile uses. The app shell layout and the page inside it both
-// need permissions and both render in the same request, so /manager,
-// /calendar and /leave were each running this query twice per page view.
-// Safe to memoise: it takes no arguments and reads via the service-role
-// client, so the result never depends on the caller's cookies or role.
+// Wrapped in React's cache() ONLY (per-request memoisation, never cross-request
+// `unstable_cache`): production runs multiple Node replicas without a shared
+// cacheHandler, and permission changes must take effect immediately across all
+// replicas rather than drifting behind per-instance TTLs.
 export const getGroupPermissions = cache(async (): Promise<GroupPermissions> => {
-  const { data } = await supabaseAdmin.from("group_permissions").select("manager_role, target_role, permission");
+  const { data } = await supabaseAdmin
+    .from("group_permissions")
+    .select("manager_role, target_role, permission");
   return new Set(
-    (data ?? []).map((r) => permKey(r.manager_role as Role, r.target_role as Role, r.permission as GroupPermissionType))
+    (data ?? []).map((r) =>
+      permKey(r.manager_role as Role, r.target_role as Role, r.permission as GroupPermissionType)
+    )
   );
 });
