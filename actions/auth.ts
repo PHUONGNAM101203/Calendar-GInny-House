@@ -1,9 +1,7 @@
 "use server";
 
-import { updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { BRANCH_MEMBERS_CACHE_TAG } from "@/lib/calendar-data";
 import {
   loginSchema,
   registerSchema,
@@ -67,7 +65,6 @@ export async function signUpAction(input: unknown): Promise<ActionResult> {
   // 0028_profile_visible_via_roster.sql), not a not-yet-created profile —
   // handle_new_user() creates the profiles row inside the same transaction
   // as the auth.users insert, so it always exists by the time we get here.
-  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   redirect("/calendar");
 }
 

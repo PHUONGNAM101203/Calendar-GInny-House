@@ -1,8 +1,20 @@
 const AUTH_COOKIE_RE = /^(sb-[a-z0-9-]+-auth-token)(?:\.(\d+))?$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Mirrors `EXPIRY_MARGIN_MS` (3 * 30_000ms = 90_000ms) in `@supabase/auth-js`
+// (`GoTrueClient.js`: `currentSession.expires_at * 1000 - Date.now() < EXPIRY_MARGIN_MS`).
+export const SUPABASE_EXPIRY_MARGIN_MS = 90_000;
+
+// Safety buffer ahead of `SUPABASE_EXPIRY_MARGIN_MS` so `proxy.ts` always
+// refreshes the session BEFORE a Server Component render (which cannot write
+// response cookies) could ever observe `< 90_000ms` remaining and trigger a
+// cookie-swallowing refresh inside RSC.
+export const PROXY_REFRESH_BUFFER_MS = 60_000;
+export const DEFAULT_PROXY_LEEWAY_MS = SUPABASE_EXPIRY_MARGIN_MS + PROXY_REFRESH_BUFFER_MS;
+
 export type ParsedSessionHint = {
   sub: string;
+  /** Effective expiry timestamp (epoch seconds): min(jwt.exp, session.expires_at). */
   exp: number;
 };
 
@@ -42,14 +54,23 @@ function decodeSessionCookiePayload(raw: string): string | null {
   }
 }
 
-function extractAccessToken(payloadJson: string): string | null {
+function extractSessionFields(
+  payloadJson: string
+): { accessToken: string; sessionExpiresAt: number | null } | null {
   try {
     const parsed: unknown = JSON.parse(payloadJson);
-    if (typeof parsed === "string") return parsed;
-    if (Array.isArray(parsed) && typeof parsed[0] === "string") return parsed[0];
+    if (typeof parsed === "string") return { accessToken: parsed, sessionExpiresAt: null };
+    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+      return { accessToken: parsed[0], sessionExpiresAt: null };
+    }
     if (parsed && typeof parsed === "object" && "access_token" in parsed) {
-      const token = (parsed as { access_token?: unknown }).access_token;
-      return typeof token === "string" ? token : null;
+      const obj = parsed as { access_token?: unknown; expires_at?: unknown };
+      if (typeof obj.access_token !== "string") return null;
+      const sessionExpiresAt =
+        typeof obj.expires_at === "number" && Number.isFinite(obj.expires_at)
+          ? obj.expires_at
+          : null;
+      return { accessToken: obj.access_token, sessionExpiresAt };
     }
     return null;
   } catch {
@@ -65,8 +86,9 @@ function extractAccessToken(payloadJson: string): string | null {
  * It exists strictly for two non-security performance hints:
  *   1. In `lib/supabase/proxy.ts`, to skip the redundant network `getClaims()`
  *      round-trip (self-hosted GoTrue signs with HS256 and serves empty JWKS,
- *      so `getClaims()` always falls back to `GET /auth/v1/user`) on protected
- *      `app/(app)/*` routes when the token still has >90s before expiry.
+ *      so `getClaims()` always falls back to `GET /auth/v1/user`) on exact
+ *      protected `app/(app)/*` routes when the token still has comfortably
+ *      more than `DEFAULT_PROXY_LEEWAY_MS` (150s) before expiry.
  *      `app/(app)/layout.tsx` immediately calls `requireProfile()` →
  *      `supabase.auth.getUser()`, which remains the real auth gate.
  *   2. In `lib/auth.ts`, to fire `profiles` lookup in parallel with
@@ -123,10 +145,10 @@ export function parseSupabaseSessionCookie(
   const decoded = decodeSessionCookiePayload(combined);
   if (!decoded) return null;
 
-  const accessToken = extractAccessToken(decoded);
-  if (!accessToken) return null;
+  const sessionFields = extractSessionFields(decoded);
+  if (!sessionFields) return null;
 
-  const parts = accessToken.split(".");
+  const parts = sessionFields.accessToken.split(".");
   if (parts.length !== 3) return null;
 
   try {
@@ -135,21 +157,45 @@ export function parseSupabaseSessionCookie(
     const { sub, exp } = claims as { sub?: unknown; exp?: unknown };
     if (typeof sub !== "string" || !UUID_RE.test(sub)) return null;
     if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
-    return { sub, exp };
+    // Use the earlier of jwt.exp and session.expires_at so proxy never skips a
+    // refresh that `@supabase/auth-js`'s `currentSession.expires_at` check
+    // would trigger inside RSC.
+    const effectiveExp =
+      sessionFields.sessionExpiresAt !== null
+        ? Math.min(exp, sessionFields.sessionExpiresAt)
+        : exp;
+    return { sub, exp: effectiveExp };
   } catch {
     return null;
   }
 }
 
 /**
- * Returns true only when the access token has comfortably more than `leewaySec`
- * left before expiry, meaning `@supabase/ssr` will NOT need to run its refresh
- * flow during proxy execution.
+ * Returns true only when `expSec` has strictly more than `leewayMs` (default
+ * 150_000ms = 90s `@supabase/auth-js` EXPIRY_MARGIN_MS + 60s buffer) left in
+ * millisecond precision (no `Math.floor` second truncation).
  */
 export function isTokenFreshEnoughToSkipProxyRefresh(
-  exp: number,
-  nowSec: number = Math.floor(Date.now() / 1000),
-  leewaySec: number = 90
+  expSec: number,
+  nowMs: number = Date.now(),
+  leewayMs: number = DEFAULT_PROXY_LEEWAY_MS
 ): boolean {
-  return exp > nowSec + leewaySec;
+  return expSec * 1000 - nowMs > leewayMs;
+}
+
+/**
+ * Returns true when a token has entered proxy's pre-refresh window
+ * `[SUPABASE_EXPIRY_MARGIN_MS, leewayMs]` (default `[90s, 150s]` remaining):
+ * `@supabase/auth-js`'s `getClaims()` would NOT refresh yet at e.g. 90.5s,
+ * creating a race where RSC crosses `< 90s` milliseconds later and swallows
+ * the refreshed cookie. Proactively calling `refreshSession()` in proxy closes
+ * that window completely.
+ */
+export function shouldProactivelyRefreshInProxy(
+  expSec: number,
+  nowMs: number = Date.now(),
+  leewayMs: number = DEFAULT_PROXY_LEEWAY_MS
+): boolean {
+  const remainingMs = expSec * 1000 - nowMs;
+  return remainingMs >= SUPABASE_EXPIRY_MARGIN_MS && remainingMs <= leewayMs;
 }

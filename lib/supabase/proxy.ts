@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   isTokenFreshEnoughToSkipProxyRefresh,
   parseSupabaseSessionCookie,
+  shouldProactivelyRefreshInProxy,
 } from "@/lib/supabase/jwt";
 
 // /quen-mat-khau và /auth/callback phải công khai: người quên mật khẩu theo
@@ -11,47 +12,51 @@ import {
 // chết lặng mà không báo gì.
 const PUBLIC_PATHS = ["/", "/login", "/register", "/quen-mat-khau", "/auth/callback"];
 
-// Every route under `app/(app)/` renders through `app/(app)/layout.tsx`, which
-// unconditionally awaits `requireProfile()` → `supabase.auth.getUser()`.
-const PROTECTED_APP_PREFIXES = [
+// Exact allowlist of routes rendered under `app/(app)/layout.tsx` (which
+// unconditionally awaits `requireProfile()` → `supabase.auth.getUser()`).
+// Exact matching (not prefix matching) ensures unknown 404 paths such as
+// `/calendar/nonexistent` still run the proxy gate and redirect unauthenticated
+// or forged-cookie requests to `/login`.
+const PROTECTED_APP_PATHS = new Set([
   "/calendar",
   "/attendance",
+  "/attendance/explain",
   "/leave",
   "/swaps",
   "/manager",
   "/account",
-];
-
-function isProtectedAppPath(pathname: string): boolean {
-  return PROTECTED_APP_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
-  );
-}
+]);
 
 export async function updateSession(request: NextRequest) {
   let response = NextResponse.next({ request });
 
   const { pathname } = request.nextUrl;
   const isPublicPath = PUBLIC_PATHS.includes(pathname);
+  const isProtectedAppPath = PROTECTED_APP_PATHS.has(pathname);
 
   // Self-hosted Supabase signs access tokens with HS256 (empty JWKS), so
   // `supabase.auth.getClaims()` always falls back to a network `GET /auth/v1/user`.
-  // On protected `app/(app)/*` routes where the access token still has >90s
-  // before expiry (no refresh needed), skip that duplicate GoTrue round-trip
-  // and let `app/(app)/layout.tsx`'s `requireProfile()` → `getUser()` perform
-  // the real cryptographic check against GoTrue immediately after.
+  // On exact protected `app/(app)/*` routes where the access token still has
+  // strictly >150s remaining (90s `@supabase/auth-js` EXPIRY_MARGIN_MS + 60s
+  // safety buffer, compared in milliseconds), skip that duplicate GoTrue
+  // round-trip and let `app/(app)/layout.tsx`'s `requireProfile()` → `getUser()`
+  // perform the real cryptographic check against GoTrue immediately after.
   //
-  // Expired/near-expiry tokens, missing cookies, and public paths (which may
-  // redirect authenticated users to `/calendar`) still go through `getClaims()`
-  // so token refresh and redirects keep working identically.
-  if (isProtectedAppPath(pathname)) {
-    const hint = parseSupabaseSessionCookie(
-      request.cookies.getAll(),
-      process.env.NEXT_PUBLIC_SUPABASE_URL
-    );
-    if (hint && isTokenFreshEnoughToSkipProxyRefresh(hint.exp)) {
-      return response;
-    }
+  // Inside the `[90s, 150s]` pre-margin window, proactively call
+  // `refreshSession()` here (where response cookies CAN be written) so RSC
+  // receives a fresh 1h token and never races `< 90s` and swallows cookies.
+  // Expired/near-expiry (<90s) tokens, missing cookies, unknown paths, and
+  // public paths still go through `getClaims()` identically to before.
+  const hint = isProtectedAppPath
+    ? parseSupabaseSessionCookie(
+        request.cookies.getAll(),
+        process.env.NEXT_PUBLIC_SUPABASE_URL
+      )
+    : null;
+  const nowMs = Date.now();
+
+  if (isProtectedAppPath && hint && isTokenFreshEnoughToSkipProxyRefresh(hint.exp, nowMs)) {
+    return response;
   }
 
   const supabase = createServerClient(
@@ -72,6 +77,13 @@ export async function updateSession(request: NextRequest) {
       },
     }
   );
+
+  if (isProtectedAppPath && hint && shouldProactivelyRefreshInProxy(hint.exp, nowMs)) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    if (refreshed.session) {
+      return response;
+    }
+  }
 
   const { data: claimsData } = await supabase.auth.getClaims();
   const user = claimsData?.claims ?? null;

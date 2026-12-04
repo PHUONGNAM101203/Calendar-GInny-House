@@ -1,112 +1,16 @@
 import { cache } from "react";
-import { unstable_cache } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { supabaseAdmin } from "@/lib/supabase/admin";
 import { canAccessManagerPage, isShiftRequestApprover } from "@/lib/roles";
 import type {
   AttendanceCorrectionDetailed,
   LeaveRequestDetailed,
-  Profile,
   Role,
   ShiftRequestDetailed,
   SwapRequestDetailed,
 } from "@/types";
 
-export const BRANCH_MEMBERS_CACHE_TAG = "branch-members";
-export const SHARED_CUSTOM_CALENDARS_CACHE_TAG = "shared-custom-calendars";
-
-export type CalendarBranchMember = Pick<
-  Profile,
-  "id" | "full_name" | "role" | "secondary_role" | "covers_reception" | "branch_ids"
->;
-
-export type SharedCustomCalendarMeta = {
-  id: string;
-  owner_id: string;
-  owner_name: string;
-  name: string;
-  color: string;
-  created_at: string;
-};
-
-type RawBranchMemberRow = {
-  id: string;
-  full_name: string;
-  role: Role;
-  secondary_role: Role | null;
-  covers_reception: boolean;
-  profile_branches: { branch_id: string }[] | null;
-};
-
-// Every active authenticated user sees the exact same non-monitoring staff
-// directory on `/calendar` (`can_view_shift_calendar()` returns `true` for all
-// roles). Carries no PII (no email/phone/PIN) and is only called after
-// `requireProfile()`. Short 60s TTL keeps all replicas in sync while
-// `updateTag(BRANCH_MEMBERS_CACHE_TAG)` invalidates immediately on staff edits.
-export const getBranchMembers = unstable_cache(
-  async (): Promise<CalendarBranchMember[]> => {
-    const { data } = await supabaseAdmin
-      .from("profiles")
-      .select("id, full_name, role, secondary_role, covers_reception, profile_branches(branch_id)")
-      .eq("is_monitoring_account", false)
-      .order("full_name");
-
-    return ((data as RawBranchMemberRow[] | null) ?? []).map((m) => ({
-      id: m.id,
-      full_name: m.full_name,
-      role: m.role,
-      secondary_role: m.secondary_role,
-      covers_reception: m.covers_reception,
-      branch_ids: (m.profile_branches ?? []).map((pb) => pb.branch_id),
-    }));
-  },
-  ["branch-members"],
-  { revalidate: 60, tags: [BRANCH_MEMBERS_CACHE_TAG] }
-);
-
-type RawSharedCalendarRow = {
-  id: string;
-  owner_id: string;
-  name: string;
-  color: string;
-  created_at: string;
-  owner: { full_name: string } | { full_name: string }[] | null;
-};
-
-// Company-wide shared custom calendars (`is_shared = true`) + owner display
-// name. Matches `list_shared_custom_calendars()` (which is already SECURITY
-// DEFINER so every viewer sees the owner's name); `is_subscribed` is joined
-// per-user from the viewer's own `custom_calendar_subscriptions` rows.
-export const getSharedCustomCalendarsMeta = unstable_cache(
-  async (): Promise<SharedCustomCalendarMeta[]> => {
-    const { data } = await supabaseAdmin
-      .from("custom_calendars")
-      .select("id, owner_id, name, color, created_at, owner:profiles!custom_calendars_owner_id_fkey(full_name)")
-      .eq("is_shared", true);
-
-    return ((data as RawSharedCalendarRow[] | null) ?? [])
-      .map((row) => {
-        const ownerObj = Array.isArray(row.owner) ? row.owner[0] : row.owner;
-        return {
-          id: row.id,
-          owner_id: row.owner_id,
-          owner_name: ownerObj?.full_name ?? "",
-          name: row.name,
-          color: row.color,
-          created_at: row.created_at,
-        };
-      })
-      .sort(
-        (a, b) =>
-          a.owner_name.localeCompare(b.owner_name, "vi") || a.name.localeCompare(b.name, "vi")
-      );
-  },
-  ["shared-custom-calendars"],
-  { revalidate: 60, tags: [SHARED_CUSTOM_CALENDARS_CACHE_TAG] }
-);
-
-// Explicit column lists — omit `updated_at` and resolved-only columns while
-// keeping every field required by `SwapRequestDetailed`, `ShiftRequestDetailed`,
+// Explicit column lists — omit `updated_at` while keeping every field required
+// by `SwapRequestDetailed`, `ShiftRequestDetailed`,
 // `AttendanceCorrectionDetailed`, and `buildNotifications()`.
 const PENDING_SWAP_SELECT = `
   id, branch_id, requester_id, requester_shift_id, target_id, target_shift_id, status, message, responder_id, resolved_at, created_at,
@@ -134,8 +38,8 @@ const PENDING_ATTENDANCE_CORRECTION_SELECT = `
 // (notification bell) and `app/(app)/calendar/page.tsx` (grid + sidebar).
 // Previously both ran separate queries on the same tables — and layout omitted
 // `.eq("status", "pending")`, forcing full-table RLS scans on resolved rows.
-// All queries below still execute with the viewer's JWT so RLS remains the
-// real security boundary.
+// All queries below execute live with the viewer's JWT (no cross-request cache)
+// so RLS remains the security boundary and multi-replica writes are immediate.
 
 export const getPendingShiftSwaps = cache(async (): Promise<SwapRequestDetailed[]> => {
   const supabase = await createClient();

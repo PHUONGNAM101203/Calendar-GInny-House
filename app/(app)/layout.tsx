@@ -37,7 +37,7 @@ export default async function AppShellLayout({
     shiftRequests,
     attendanceCorrections,
     { data: storedNotifications },
-    // Cached globally via unstable_cache + memoised per request via cache().
+    // Memoised per request via React `cache()` (never cross-request cached).
     permissions,
   ] = await Promise.all([
     // Shared per request with `/calendar` via React `cache()` and filtered to

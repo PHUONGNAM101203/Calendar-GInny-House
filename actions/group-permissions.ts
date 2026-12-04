@@ -1,8 +1,7 @@
 "use server";
 
-import { revalidatePath, updateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { requireProfile } from "@/lib/auth";
-import { GROUP_PERMISSIONS_CACHE_TAG } from "@/lib/permissions-server";
 import { createClient } from "@/lib/supabase/server";
 import { groupPermissionUpdateSchema } from "@/lib/validations/group-permissions";
 import type { ActionResult } from "@/types";
@@ -56,7 +55,6 @@ export async function updateGroupPermissionAction(input: unknown): Promise<Actio
   // server round trip to look correct. The three paths below are the ones
   // that actually consume these permissions, and revalidating them is cheap
   // from here: we aren't viewing them, so they just refresh on next visit.
-  updateTag(GROUP_PERMISSIONS_CACHE_TAG);
   revalidatePath("/calendar");
   revalidatePath("/leave");
   revalidatePath("/attendance");

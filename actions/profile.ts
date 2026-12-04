@@ -1,12 +1,8 @@
 "use server";
 
-import { revalidatePath, updateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireProfile } from "@/lib/auth";
-import {
-  BRANCH_MEMBERS_CACHE_TAG,
-  SHARED_CUSTOM_CALENDARS_CACHE_TAG,
-} from "@/lib/calendar-data";
 import { profileSchema } from "@/lib/validations/profile";
 import type { ActionResult } from "@/types";
 
@@ -28,10 +24,7 @@ export async function updateProfileAction(input: unknown): Promise<ActionResult>
 
   if (error) return { ok: false, error: "Không thể cập nhật thông tin" };
 
-  updateTag(BRANCH_MEMBERS_CACHE_TAG);
-  updateTag(SHARED_CUSTOM_CALENDARS_CACHE_TAG);
   revalidatePath("/account");
   revalidatePath("/manager");
-  revalidatePath("/calendar");
   return { ok: true, data: undefined };
 }

@@ -14,16 +14,15 @@ import { getGroupPermissions } from "@/lib/permissions-server";
 import { getBranches } from "@/lib/branches";
 import { getHolidays } from "@/lib/holidays";
 import {
-  getBranchMembers,
   getPendingAttendanceCorrections,
   getPendingShiftRequests,
   getPendingShiftSwaps,
-  getSharedCustomCalendarsMeta,
 } from "@/lib/calendar-data";
 import ShiftCalendarLoader from "@/components/calendar/ShiftCalendarLoader";
 import type {
   CustomCalendar,
   CustomEvent,
+  Profile,
   SharedCustomCalendar,
   ShiftSlotDetailed,
   ShiftWithAssignee,
@@ -45,19 +44,26 @@ const LEAVE_SELECT =
 const SHIFT_SLOTS_SELECT =
   "id, branch_id, series_id, shift_type, note, start_at, end_at, created_by, created_at, branch:branches!branch_id(id, name)";
 
-// Collapses 4 per-user preference tables (`calendar_follows`,
-// `branch_color_overrides`, `custom_calendars`, `custom_calendar_subscriptions`)
-// into a single PostgREST request via explicit FK hints, cutting 3 HTTPS/TLS
-// round-trips on every calendar load while keeping RLS active on every table.
+// Collapses 3 per-user preference tables (`calendar_follows`,
+// `branch_color_overrides`, `custom_calendars`) into a single PostgREST
+// request via explicit FK hints, cutting 2 HTTPS/TLS round-trips on every
+// calendar load while keeping RLS active on every table and guaranteeing
+// immediate read-your-own-writes across replicas.
 const USER_CALENDAR_PREFS_SELECT =
-  "id, calendar_follows!calendar_follows_follower_id_fkey(followee_id, color, followed), branch_color_overrides!branch_color_overrides_profile_id_fkey(branch_key, color), custom_calendars!custom_calendars_owner_id_fkey(id, owner_id, name, color, is_shared, created_at), custom_calendar_subscriptions!custom_calendar_subscriptions_subscriber_id_fkey(calendar_id)";
+  "id, calendar_follows!calendar_follows_follower_id_fkey(followee_id, color, followed), branch_color_overrides!branch_color_overrides_profile_id_fkey(branch_key, color), custom_calendars!custom_calendars_owner_id_fkey(id, owner_id, name, color, is_shared, created_at)";
 
 type UserCalendarPrefsRow = {
   id: string;
   calendar_follows: { followee_id: string; color: string | null; followed: boolean }[] | null;
   branch_color_overrides: { branch_key: string; color: string }[] | null;
   custom_calendars: CustomCalendar[] | null;
-  custom_calendar_subscriptions: { calendar_id: string }[] | null;
+};
+
+type RawBranchMemberRow = Pick<
+  Profile,
+  "id" | "full_name" | "role" | "secondary_role" | "covers_reception"
+> & {
+  profile_branches: { branch_id: string }[];
 };
 
 export default async function CalendarPage({
@@ -126,12 +132,12 @@ export default async function CalendarPage({
   const [
     { data: shifts },
     pendingSwaps,
-    branchMembers,
+    { data: branchMembers },
     { data: userPrefsData },
     { data: attendance },
     { data: leaveRequests },
     branches,
-    sharedCalendarsMeta,
+    { data: sharedCalendars },
     shiftRequests,
     attendanceCorrections,
     holidays,
@@ -146,9 +152,14 @@ export default async function CalendarPage({
       .order("start_at"),
     // Shared per-request with `app/(app)/layout.tsx` via React `cache()`.
     getPendingShiftSwaps(),
-    // Org-wide reference data cached across requests (60s–3600s) + `updateTag`
-    // on mutations; always called behind `requireProfile()`.
-    getBranchMembers(),
+    // Kept live (never cross-request cached) because role/branch edits feed
+    // authorization UI (`creatableBranchMembers`, `requestableBranches`) and
+    // must reflect immediately across all Node replicas.
+    supabase
+      .from("profiles")
+      .select("id, full_name, role, secondary_role, covers_reception, profile_branches(branch_id)")
+      .eq("is_monitoring_account", false)
+      .order("full_name"),
     supabase
       .from("profiles")
       .select(USER_CALENDAR_PREFS_SELECT)
@@ -165,13 +176,16 @@ export default async function CalendarPage({
       .lte("check_in_at", end.toISOString()),
     leaveQuery,
     getBranches(),
-    getSharedCustomCalendarsMeta(),
+    // Kept live (no cross-request cache) so sharing/unsharing a calendar
+    // reflects immediately across all Node replicas.
+    supabase.rpc("list_shared_custom_calendars"),
     // Shared per-request with `app/(app)/layout.tsx` + `profile_id`-scoped
     // for non-approvers so RLS short-circuits without scanning `profiles`.
     getPendingShiftRequests(profile.id, profile.role),
     // Shared per-request with `app/(app)/layout.tsx` + `profile_id`-scoped
     // for front-line roles so RLS short-circuits without per-row calls.
     getPendingAttendanceCorrections(profile.id, profile.role),
+    // Display-only national holidays (60s TTL, throws on DB error).
     getHolidays(),
     // Ô ca trống chưa gán người (0079). Skipped entirely for anyone who cannot
     // act on them: shift_slots_select_manager would return an empty set for
@@ -185,6 +199,8 @@ export default async function CalendarPage({
           .lte("start_at", end.toISOString())
           .order("start_at")
       : Promise.resolve({ data: [] }),
+    // Per-request `cache()` only (never cross-request cached) so permission
+    // grants/revocations take effect immediately on all replicas.
     getGroupPermissions(),
   ]);
 
@@ -199,13 +215,7 @@ export default async function CalendarPage({
   // A subscribed calendar sits in the same "Lịch khác" list as an owned one
   // and honours the same show/hide checkbox; CustomCalendarRow tells the two
   // apart by owner_id to decide which affordances to render.
-  const subscribedSet = new Set(
-    (userPrefs?.custom_calendar_subscriptions ?? []).map((s) => s.calendar_id)
-  );
-  const sharedRows: SharedCustomCalendar[] = sharedCalendarsMeta.map((c) => ({
-    ...c,
-    is_subscribed: subscribedSet.has(c.id),
-  }));
+  const sharedRows = (sharedCalendars as SharedCustomCalendar[] | null) ?? [];
   const ownedCalendars = userPrefs?.custom_calendars ?? [];
   const subscribedCalendars: CustomCalendar[] = sharedRows
     .filter((c) => c.is_subscribed && c.owner_id !== profile.id)
@@ -258,7 +268,14 @@ export default async function CalendarPage({
       currentUserRole={profile.role}
       currentUserCoversReception={profile.covers_reception}
       canManageShifts={canManageShifts}
-      branchMembers={branchMembers}
+      branchMembers={((branchMembers as RawBranchMemberRow[] | null) ?? []).map((m) => ({
+        id: m.id,
+        full_name: m.full_name,
+        role: m.role,
+        secondary_role: m.secondary_role,
+        covers_reception: m.covers_reception,
+        branch_ids: m.profile_branches.map((pb) => pb.branch_id),
+      }))}
       canFollowAll={canFollowAll}
       followedIds={followRows.filter((f) => f.followed).map((f) => f.followee_id)}
       followColors={followColors}
