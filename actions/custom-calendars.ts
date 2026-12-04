@@ -1,8 +1,9 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireProfile } from "@/lib/auth";
+import { SHARED_CUSTOM_CALENDARS_CACHE_TAG } from "@/lib/calendar-data";
 import { EVENT_COLOR_SWATCHES, isCustomHexColor } from "@/lib/calendar";
 import { customEventSchema } from "@/lib/validations/custom-event";
 import { vietnamInstant } from "@/lib/timezone";
@@ -42,6 +43,7 @@ export async function deleteCustomCalendarAction(calendarId: string): Promise<Ac
 
   if (error) return { ok: false, error: "Không thể xoá lịch" };
 
+  updateTag(SHARED_CUSTOM_CALENDARS_CACHE_TAG);
   revalidatePath("/calendar");
   return { ok: true, data: undefined };
 }
@@ -63,6 +65,7 @@ export async function setCustomCalendarSharedAction(
 
   if (error) return { ok: false, error: shared ? "Không thể chia sẻ lịch" : "Không thể ngừng chia sẻ lịch" };
 
+  updateTag(SHARED_CUSTOM_CALENDARS_CACHE_TAG);
   revalidatePath("/calendar");
   return { ok: true, data: undefined };
 }

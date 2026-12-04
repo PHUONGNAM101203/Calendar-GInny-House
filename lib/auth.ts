@@ -1,6 +1,8 @@
 import { cache } from "react";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { parseSupabaseSessionCookie } from "@/lib/supabase/jwt";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { canAccessManagerPage } from "@/lib/roles";
 import type { Profile, Role } from "@/types";
@@ -65,11 +67,54 @@ async function ensureProfile(user: { id: string; email?: string | null }) {
 }
 
 export const getSessionProfile = cache(async () => {
-  const supabase = await createClient();
+  const [supabase, cookieStore] = await Promise.all([createClient(), cookies()]);
+  const hintUserId =
+    parseSupabaseSessionCookie(
+      cookieStore.getAll(),
+      process.env.NEXT_PUBLIC_SUPABASE_URL
+    )?.sub ?? null;
+
   // getUser() re-validates the token against the Auth server instead of
   // trusting the cookie payload — getSession() does not, so per Supabase's
   // own guidance it must not be used to gate access or read user data.
   // React's cache() still limits this to one network round trip per request.
+  //
+  // When the auth cookie yields a valid UUID `sub` hint, fire the own-profile
+  // SELECT in parallel with `getUser()` to shave a full serialized round trip.
+  // The speculative row is only ever used if `getUser()` succeeds AND its
+  // verified `user.id` matches `hintUserId`.
+  if (hintUserId) {
+    const [
+      {
+        data: { user },
+      },
+      prefetchedProfile,
+    ] = await Promise.all([
+      supabase.auth.getUser(),
+      supabase.from("profiles").select(PROFILE_COLUMNS).eq("id", hintUserId).single(),
+    ]);
+
+    if (!user) return null;
+
+    const profileData =
+      user.id === hintUserId
+        ? prefetchedProfile.data
+        : (
+            await supabase
+              .from("profiles")
+              .select(PROFILE_COLUMNS)
+              .eq("id", user.id)
+              .single()
+          ).data;
+
+    const resolved = profileData
+      ? toProfile(profileData as ProfileRow)
+      : await ensureProfile(user);
+    if (!resolved) return null;
+
+    return { ...resolved, email: user.email ?? "" };
+  }
+
   const {
     data: { user },
   } = await supabase.auth.getUser();

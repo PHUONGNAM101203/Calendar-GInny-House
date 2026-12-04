@@ -1,11 +1,12 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { after } from "next/server";
 import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireManager } from "@/lib/auth";
+import { BRANCH_MEMBERS_CACHE_TAG } from "@/lib/calendar-data";
 import { emitNotifications } from "@/lib/notifications-emit";
 import { ROLE_LABELS, canResetStaffPassword } from "@/lib/roles";
 import type { ActionResult, Role } from "@/types";
@@ -68,6 +69,7 @@ export async function updateStaffBranchesAction(
 
   if (error) return { ok: false, error: "Không thể cập nhật cơ sở" };
 
+  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   revalidatePath("/manager");
   revalidatePath("/calendar");
   // Where someone is expected to show up for work — silent until now.
@@ -124,6 +126,7 @@ export async function updateStaffRoleAction(
     };
   }
 
+  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   revalidatePath("/manager");
   revalidatePath("/calendar");
   // A role change moves what this person may do, whose leave they approve and
@@ -202,6 +205,7 @@ export async function updateStaffSecondaryRoleAction(
     };
   }
 
+  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   revalidatePath("/manager");
   revalidatePath("/calendar");
   // Kiêm nhiệm decides, among other things, whether attendance reminders
@@ -265,6 +269,7 @@ export async function updateStaffCoversReceptionAction(
     };
   }
 
+  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   revalidatePath("/manager");
   revalidatePath("/calendar");
 
@@ -372,6 +377,7 @@ export async function deactivateStaffAction(
 
   if (error) return { ok: false, error: "Không thể cập nhật trạng thái tài khoản" };
 
+  updateTag(BRANCH_MEMBERS_CACHE_TAG);
   revalidatePath("/manager");
   // Deactivation is the one event here the bell cannot actually deliver:
   // requireProfile() (lib/auth.ts) bounces a deactivated profile to
