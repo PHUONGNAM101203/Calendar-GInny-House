@@ -68,6 +68,25 @@ async function isLocked(
   return pair.locked || email.locked;
 }
 
+// Ghi "locked" đúng lúc một trong hai trần vừa chạm (email+IP hoặc cả email).
+async function logLockIfTripped(
+  store: RecoveryStore,
+  key: string,
+  ip: string,
+  now: Date,
+  userId: string | null,
+  actorId: string | null
+): Promise<void> {
+  const since = new Date(now.getTime() - WINDOW_MS);
+  const [byPair, byEmail] = await Promise.all([
+    store.listFailures({ emailKey: key, ip, since }),
+    store.listFailures({ emailKey: key, ip: null, since }),
+  ]);
+  if (byPair.length === MAX_FAILURES_PER_EMAIL_IP || byEmail.length === MAX_FAILURES_PER_EMAIL) {
+    await store.logEvent({ event: "locked", userId, actorId, ip });
+  }
+}
+
 // Bước 1 của "Quên mật khẩu": cho giao diện biết hiện ô nhập PIN hay ô đặt PIN
 // mới. Email không tồn tại / bị vô hiệu hoá trả về một đáp án giả ổn định để
 // không dùng được làm công cụ dò email.
@@ -148,11 +167,7 @@ async function verifyAndReset(
   if (!userId || !storedHash) await burnVerifyCost(input.pin);
 
   if (!valid || !userId) {
-    const since = new Date(now.getTime() - WINDOW_MS);
-    const pair = await store.listFailures({ emailKey: key, ip: input.ip, since });
-    if (pair.length === MAX_FAILURES_PER_EMAIL_IP) {
-      await store.logEvent({ event: "locked", userId, actorId: null, ip: input.ip });
-    }
+    await logLockIfTripped(store, key, input.ip, now, userId, null);
     return fail("invalid", GENERIC_FAIL);
   }
 
@@ -188,11 +203,7 @@ export async function changeOwnPin(
   if (await isLocked(store, key, input.ip, now, 1)) return fail("locked", LOCKED_MSG);
 
   if (!(await input.verifyPassword())) {
-    const since = new Date(now.getTime() - WINDOW_MS);
-    const pair = await store.listFailures({ emailKey: key, ip: input.ip, since });
-    if (pair.length === MAX_FAILURES_PER_EMAIL_IP) {
-      await store.logEvent({ event: "locked", userId: input.userId, actorId: input.userId, ip: input.ip });
-    }
+    await logLockIfTripped(store, key, input.ip, now, input.userId, input.userId);
     return fail("invalid", "Mật khẩu hiện tại không đúng.");
   }
 

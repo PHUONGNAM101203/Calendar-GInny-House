@@ -233,6 +233,12 @@ function PinStep({
         </div>
       )}
 
+      {!settingNewPin && (
+        <p className="-mt-2 text-xs text-muted-foreground">
+          Quên PIN? Nhờ Tổng Giám Đốc hoặc Kỹ thuật xoá PIN để đặt lại.
+        </p>
+      )}
+
       <div className="space-y-1.5">
         <Label htmlFor="password">Mật khẩu mới</Label>
         <div className="relative">

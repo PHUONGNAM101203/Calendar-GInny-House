@@ -206,6 +206,7 @@ describe("quên mật khẩu bằng PIN", () => {
     });
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.code, "locked");
+    assert.ok(t.events.some((e) => e.event === "locked"), "trần theo email phải được ghi nhật ký");
   });
 
   it("email lạ và tài khoản vô hiệu hoá nhận đúng thông báo chung như sai PIN", async () => {

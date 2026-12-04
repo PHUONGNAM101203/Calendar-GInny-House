@@ -1,6 +1,7 @@
 "use server";
 
 import { headers } from "next/headers";
+import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { requireManager, requireProfile } from "@/lib/auth";
 import {
@@ -22,13 +23,15 @@ import type { ActionResult } from "@/types";
 const deps = { store: supabaseRecoveryStore };
 const GENERIC_ERROR = "Có lỗi xảy ra. Vui lòng thử lại sau.";
 
-// IP người gọi cho bộ giới hạn thử. Sau reverse proxy (nginx/Caddy trên VPS)
-// phải bảo đảm proxy GHI ĐÈ x-forwarded-for; nếu không, IP này giả được — đó
-// là lý do còn có trần riêng theo email (lib/pin-recovery/rate-limit.ts).
+// IP người gọi cho bộ giới hạn thử. Ưu tiên x-real-ip (nginx đặt bằng
+// `proxy_set_header X-Real-IP $remote_addr` nên client không giả được); chỉ khi
+// không có mới lấy phần tử đầu của x-forwarded-for — header này giả được nếu
+// proxy chỉ NỐI THÊM vào. Vì thế còn có trần riêng theo email
+// (lib/pin-recovery/rate-limit.ts). Cần kiểm cấu hình proxy khi deploy.
 async function clientIp(): Promise<string> {
   const h = await headers();
   const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || h.get("x-real-ip") || "unknown";
+  return h.get("x-real-ip")?.trim() || forwarded || "unknown";
 }
 
 // Bước 1: email → hiện ô nhập PIN hay ô đặt PIN mới. Không bao giờ trả PIN
@@ -108,6 +111,9 @@ export async function changePinAction(input: unknown): Promise<ActionResult> {
 // Quản lý (cùng nhóm quyền với tạo liên kết đặt lại mật khẩu) xoá PIN của
 // nhân viên; lần quên kế tiếp nhân viên tự đặt PIN mới.
 export async function resetStaffPinAction(profileId: string): Promise<ActionResult> {
+  if (!z.uuid().safeParse(profileId).success) {
+    return { ok: false, error: "Dữ liệu không hợp lệ" };
+  }
   const manager = await requireManager();
   try {
     const result = await resetStaffPin(deps, {
