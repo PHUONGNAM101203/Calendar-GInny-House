@@ -9,6 +9,13 @@ import { pinField } from "@/lib/validations/pin";
 import { canResetStaffPassword } from "@/lib/roles";
 import type { Role } from "@/types";
 
+// recover/change_pin: thử PIN/mật khẩu SAI. step: mỗi lần nhập email ở bước 1.
+// set_pin: mỗi lần thử đặt PIN lần đầu. Ba nhóm đếm riêng, cùng ngưỡng.
+export type AttemptScope = "recover" | "change_pin" | "step" | "set_pin";
+const PIN_SCOPES: readonly AttemptScope[] = ["recover", "change_pin"];
+const STEP_SCOPES: readonly AttemptScope[] = ["step"];
+const SET_PIN_SCOPES: readonly AttemptScope[] = ["set_pin"];
+
 export type RecoveryEvent =
   | "pin_set"
   | "pin_changed"
@@ -26,9 +33,14 @@ export interface RecoveryStore {
   insertPinIfAbsent(userId: string, hash: string): Promise<boolean>;
   upsertPin(userId: string, hash: string): Promise<void>;
   deletePin(userId: string): Promise<void>;
-  recordFailure(input: { emailKey: string; ip: string; scope: "recover" | "change_pin" }): Promise<void>;
-  listFailures(input: { emailKey: string; ip: string | null; since: Date }): Promise<Date[]>;
-  clearFailures(emailKey: string): Promise<void>;
+  recordFailure(input: { emailKey: string; ip: string; scope: AttemptScope }): Promise<void>;
+  listFailures(input: {
+    emailKey: string;
+    ip: string | null;
+    since: Date;
+    scopes: readonly AttemptScope[];
+  }): Promise<Date[]>;
+  clearFailures(emailKey: string, scopes: readonly AttemptScope[]): Promise<void>;
   logEvent(input: { event: RecoveryEvent; userId: string | null; actorId: string | null; ip: string }): Promise<void>;
   updatePassword(userId: string, password: string): Promise<void>;
 }
@@ -54,12 +66,13 @@ async function isLocked(
   key: string,
   ip: string,
   now: Date,
-  extra: number
+  extra: number,
+  scopes: readonly AttemptScope[] = PIN_SCOPES
 ): Promise<boolean> {
   const since = new Date(now.getTime() - WINDOW_MS);
   const [byPair, byEmail] = await Promise.all([
-    store.listFailures({ emailKey: key, ip, since }),
-    store.listFailures({ emailKey: key, ip: null, since }),
+    store.listFailures({ emailKey: key, ip, since, scopes }),
+    store.listFailures({ emailKey: key, ip: null, since, scopes }),
   ]);
   // extra = số lần sai VỪA ghi (kiểm sau khi ghi): chỉ cho phép đúng ngưỡng,
   // không cho vượt kể cả khi nhiều request chạy song song.
@@ -75,26 +88,55 @@ async function logLockIfTripped(
   ip: string,
   now: Date,
   userId: string | null,
-  actorId: string | null
+  actorId: string | null,
+  scopes: readonly AttemptScope[] = PIN_SCOPES
 ): Promise<void> {
   const since = new Date(now.getTime() - WINDOW_MS);
   const [byPair, byEmail] = await Promise.all([
-    store.listFailures({ emailKey: key, ip, since }),
-    store.listFailures({ emailKey: key, ip: null, since }),
+    store.listFailures({ emailKey: key, ip, since, scopes }),
+    store.listFailures({ emailKey: key, ip: null, since, scopes }),
   ]);
   if (byPair.length === MAX_FAILURES_PER_EMAIL_IP || byEmail.length === MAX_FAILURES_PER_EMAIL) {
     await store.logEvent({ event: "locked", userId, actorId, ip });
   }
 }
 
+// Ghi lần thử TRƯỚC rồi đếm lại: tối đa 5 lần/15 phút theo email+IP (và 20 theo
+// email) lọt qua cổng, kể cả khi nhiều request chạy song song. Trả true nếu
+// bị khoá. Dùng cho các bước mà "thử" tự nó đã là thứ cần giới hạn (nhập
+// email, đặt PIN lần đầu) chứ không chỉ lần sai.
+async function throttled(
+  deps: Deps,
+  key: string,
+  ip: string,
+  scope: "step" | "set_pin",
+  userId: string | null
+): Promise<boolean> {
+  const { store } = deps;
+  const now = nowOf(deps);
+  const scopes = scope === "step" ? STEP_SCOPES : SET_PIN_SCOPES;
+  if (await isLocked(store, key, ip, now, 0, scopes)) return true;
+  await store.recordFailure({ emailKey: key, ip, scope });
+  if (await isLocked(store, key, ip, now, 1, scopes)) return true;
+  // Lần thứ 5 vẫn được xử lý nhưng là lần cuối: ghi nhật ký khoá ngay.
+  await logLockIfTripped(store, key, ip, now, userId, null, scopes);
+  return false;
+}
+
 // Bước 1 của "Quên mật khẩu": cho giao diện biết hiện ô nhập PIN hay ô đặt PIN
 // mới. Email không tồn tại / bị vô hiệu hoá trả về một đáp án giả ổn định để
-// không dùng được làm công cụ dò email.
-export async function getRecoveryStep(deps: Deps, email: string): Promise<"enter_pin" | "set_pin"> {
-  const user = await deps.store.findUserByEmail(email);
-  if (!user || user.deactivated) return fakeStepFor(email);
+// không dùng được làm công cụ dò email. Mỗi lần gọi bị giới hạn 5/15 phút theo
+// email+IP, vì đây là chỗ dễ bị dùng để dò email nhất.
+export async function getRecoveryStep(
+  deps: Deps,
+  input: { email: string; ip: string }
+): Promise<FlowResult<{ step: "enter_pin" | "set_pin" }>> {
+  const key = emailKey(input.email);
+  if (await throttled(deps, key, input.ip, "step", null)) return fail("locked", LOCKED_MSG);
+  const user = await deps.store.findUserByEmail(input.email);
+  if (!user || user.deactivated) return { ok: true, data: { step: fakeStepFor(input.email) } };
   const hash = await deps.store.getPinHash(user.id);
-  return hash ? "enter_pin" : "set_pin";
+  return { ok: true, data: { step: hash ? "enter_pin" : "set_pin" } };
 }
 
 export async function resetPasswordWithPin(
@@ -117,6 +159,11 @@ export async function resetPasswordWithPin(
   // hay không.
   const settingNewPin = usable ? !storedHash : fakeStepFor(input.email) === "set_pin";
   if (settingNewPin) {
+    // Đặt PIN lần đầu cũng giới hạn 5/15 phút theo email+IP — kể cả với email
+    // giả, để không phân biệt được.
+    if (await throttled(deps, key, input.ip, "set_pin", usable?.id ?? null)) {
+      return fail("locked", LOCKED_MSG);
+    }
     const pinCheck = pinField.safeParse(input.pin);
     if (!pinCheck.success) return fail("invalid", pinCheck.error.issues[0]?.message ?? "PIN không hợp lệ");
     if (input.pin !== input.confirmPin) return fail("invalid", "PIN xác nhận không khớp");
@@ -136,7 +183,7 @@ export async function resetPasswordWithPin(
       }
       await store.logEvent({ event: "pin_set", userId: usable.id, actorId: null, ip: input.ip });
       await store.logEvent({ event: "password_reset", userId: usable.id, actorId: null, ip: input.ip });
-      await store.clearFailures(key);
+      await store.clearFailures(key, PIN_SCOPES);
       return { ok: true, data: undefined };
     }
     // Có người vừa đặt PIN trước trong lúc ta chạy → rơi xuống nhánh kiểm PIN.
@@ -177,7 +224,7 @@ async function verifyAndReset(
     return fail("server", "Không đặt lại được mật khẩu. Vui lòng thử lại.");
   }
   await store.logEvent({ event: "password_reset", userId, actorId: null, ip: input.ip });
-  await store.clearFailures(key);
+  await store.clearFailures(key, PIN_SCOPES);
   return { ok: true, data: undefined };
 }
 
@@ -215,7 +262,7 @@ export async function changeOwnPin(
     actorId: input.userId,
     ip: input.ip,
   });
-  await store.clearFailures(key);
+  await store.clearFailures(key, PIN_SCOPES);
   return { ok: true, data: undefined };
 }
 

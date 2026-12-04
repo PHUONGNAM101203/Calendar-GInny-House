@@ -53,19 +53,27 @@ export const supabaseRecoveryStore: RecoveryStore = {
     );
   },
 
-  async listFailures({ emailKey, ip, since }) {
+  async listFailures({ emailKey, ip, since, scopes }) {
     let query = supabaseAdmin
       .from("password_recovery_attempts")
       .select("created_at")
       .eq("email_key", emailKey)
+      .in("scope", [...scopes])
       .gte("created_at", since.toISOString());
     if (ip !== null) query = query.eq("ip", ip);
     const rows = must(await query, "list attempts");
     return (rows ?? []).map((r) => new Date(r.created_at));
   },
 
-  async clearFailures(emailKey) {
-    must(await supabaseAdmin.from("password_recovery_attempts").delete().eq("email_key", emailKey), "clear attempts");
+  async clearFailures(emailKey, scopes) {
+    must(
+      await supabaseAdmin
+        .from("password_recovery_attempts")
+        .delete()
+        .eq("email_key", emailKey)
+        .in("scope", [...scopes]),
+      "clear attempts"
+    );
   },
 
   async logEvent({ event, userId, actorId, ip }) {

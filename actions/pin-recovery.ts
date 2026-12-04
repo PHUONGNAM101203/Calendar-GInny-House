@@ -44,7 +44,8 @@ export async function getRecoveryStepAction(
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Dữ liệu không hợp lệ" };
   }
   try {
-    return { ok: true, data: { step: await getRecoveryStep(deps, parsed.data.email) } };
+    const result = await getRecoveryStep(deps, { email: parsed.data.email, ip: await clientIp() });
+    return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.error };
   } catch (error) {
     console.error("getRecoveryStepAction failed", error);
     return { ok: false, error: GENERIC_ERROR };

@@ -13,7 +13,7 @@ import { emailKey, fakeStepFor, hashPin, verifyPin } from "@/lib/pin-recovery/pi
 import { evaluateLock } from "@/lib/pin-recovery/rate-limit";
 import { pinField } from "@/lib/validations/pin";
 
-type Fail = { emailKey: string; ip: string; at: Date };
+type Fail = { emailKey: string; ip: string; scope: string; at: Date };
 
 function makeStore(users: Record<string, { id: string; deactivated?: boolean }>) {
   const pins = new Map<string, string>();
@@ -40,16 +40,18 @@ function makeStore(users: Record<string, { id: string; deactivated?: boolean }>)
     async deletePin(id) {
       pins.delete(id);
     },
-    async recordFailure({ emailKey: k, ip }) {
-      failures.push({ emailKey: k, ip, at: new Date(clock) });
+    async recordFailure({ emailKey: k, ip, scope }) {
+      failures.push({ emailKey: k, ip, scope, at: new Date(clock) });
     },
-    async listFailures({ emailKey: k, ip, since }) {
+    async listFailures({ emailKey: k, ip, since, scopes }) {
       return failures
-        .filter((f) => f.emailKey === k && (ip === null || f.ip === ip) && f.at >= since)
+        .filter((f) => f.emailKey === k && scopes.includes(f.scope as never) && (ip === null || f.ip === ip) && f.at >= since)
         .map((f) => f.at);
     },
-    async clearFailures(k) {
-      for (let i = failures.length - 1; i >= 0; i--) if (failures[i].emailKey === k) failures.splice(i, 1);
+    async clearFailures(k, scopes) {
+      for (let i = failures.length - 1; i >= 0; i--) {
+        if (failures[i].emailKey === k && scopes.includes(failures[i].scope as never)) failures.splice(i, 1);
+      }
     },
     async logEvent({ event, userId, actorId }) {
       events.push({ event, userId, actorId });
@@ -71,8 +73,14 @@ function makeStore(users: Record<string, { id: string; deactivated?: boolean }>)
   };
 }
 
-const USERS = { "a@x.vn": { id: "u1" }, "off@x.vn": { id: "u2", deactivated: true } };
+async function step(t: ReturnType<typeof makeStore>, email: string, ip = IP) {
+  const r = await getRecoveryStep(t.deps, { email, ip });
+  assert.equal(r.ok, true);
+  return r.ok ? r.data.step : undefined;
+}
+
 const IP = "1.2.3.4";
+const USERS = { "a@x.vn": { id: "u1" }, "off@x.vn": { id: "u2", deactivated: true } };
 
 describe("băm / so PIN", () => {
   it("băm khác nhau mỗi lần (salt) và không chứa PIN rõ", async () => {
@@ -118,12 +126,12 @@ describe("giới hạn thử", () => {
 describe("quên mật khẩu bằng PIN", () => {
   it("chưa có PIN → set_pin; có PIN → enter_pin; email lạ → đáp án giả ổn định", async () => {
     const t = makeStore(USERS);
-    assert.equal(await getRecoveryStep(t.deps, "a@x.vn"), "set_pin");
+    assert.equal(await step(t, "a@x.vn"), "set_pin");
     t.pins.set("u1", await hashPin("482913"));
-    assert.equal(await getRecoveryStep(t.deps, "a@x.vn"), "enter_pin");
-    const ghost = await getRecoveryStep(t.deps, "nobody@x.vn");
+    assert.equal(await step(t, "a@x.vn"), "enter_pin");
+    const ghost = await step(t, "nobody@x.vn");
     assert.equal(ghost, fakeStepFor("nobody@x.vn"));
-    assert.equal(await getRecoveryStep(t.deps, "nobody@x.vn"), ghost);
+    assert.equal(await step(t, "nobody@x.vn"), ghost);
   });
 
   it("chưa có PIN: đặt PIN mới (2 lần) rồi đặt mật khẩu", async () => {
@@ -282,7 +290,7 @@ describe("quản lý đặt lại", () => {
     const r = await resetStaffPin(t.deps, { actorId: "m1", actorRole: "technical", targetId: "u1", ip: IP });
     assert.equal(r.ok, true);
     assert.equal(t.pins.has("u1"), false);
-    assert.equal(await getRecoveryStep(t.deps, "a@x.vn"), "set_pin");
+    assert.equal(await step(t, "a@x.vn"), "set_pin");
     assert.deepEqual(t.events.at(-1), { event: "pin_reset_by_manager", userId: "u1", actorId: "m1" });
   });
   it("vai trò khác không được xoá PIN hay đặt mật khẩu", async () => {
@@ -305,5 +313,63 @@ describe("quản lý đặt lại", () => {
     assert.equal(r.ok, true);
     assert.equal(t.passwords.get("u1"), "Matkhau3");
     assert.equal(t.events.at(-1)?.event, "password_reset_by_manager");
+  });
+});
+
+describe("giới hạn bước 1 (nhập email) và đặt PIN lần đầu", () => {
+  it("nhập email: 5 lần/15 phút theo email+IP, lần 6 bị khoá, hết 15 phút mở lại", async () => {
+    const t = makeStore(USERS);
+    for (let i = 0; i < 5; i++) assert.ok(await step(t, "a@x.vn"));
+    const blocked = await getRecoveryStep(t.deps, { email: "a@x.vn", ip: IP });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) assert.equal(blocked.code, "locked");
+    assert.ok(t.events.some((e) => e.event === "locked"));
+    // IP khác vẫn được (còn trong trần theo email)
+    assert.ok(await step(t, "a@x.vn", "5.5.5.5"));
+    t.advance(15 * 60_000 + 1000);
+    assert.ok(await step(t, "a@x.vn"));
+  });
+  it("nhập email: áp cả cho email lạ (không phân biệt được)", async () => {
+    const t = makeStore(USERS);
+    for (let i = 0; i < 5; i++) await step(t, "nobody@x.vn");
+    const r = await getRecoveryStep(t.deps, { email: "nobody@x.vn", ip: IP });
+    assert.equal(r.ok === false && r.code, "locked");
+  });
+  it("nhập email: trần 20 lần/15 phút theo email dù đổi IP", async () => {
+    const t = makeStore(USERS);
+    for (let i = 0; i < 20; i++) await getRecoveryStep(t.deps, { email: "a@x.vn", ip: `7.7.7.${i}` });
+    const r = await getRecoveryStep(t.deps, { email: "a@x.vn", ip: "8.8.8.8" });
+    assert.equal(r.ok === false && r.code, "locked");
+  });
+  it("đặt PIN lần đầu: thử quá 5 lần/15 phút bị khoá (kể cả PIN hợp lệ)", async () => {
+    const t = makeStore(USERS);
+    for (let i = 0; i < 5; i++) {
+      const r = await resetPasswordWithPin(t.deps, {
+        email: "a@x.vn", ip: IP, pin: "482913", confirmPin: "000001", password: "Matkhau1",
+      });
+      assert.equal(r.ok, false); // PIN xác nhận lệch
+    }
+    const r = await resetPasswordWithPin(t.deps, {
+      email: "a@x.vn", ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1",
+    });
+    assert.equal(r.ok === false && r.code, "locked");
+    assert.equal(t.pins.size, 0);
+    assert.equal(t.passwords.size, 0);
+    t.advance(15 * 60_000 + 1000);
+    const again = await resetPasswordWithPin(t.deps, {
+      email: "a@x.vn", ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1",
+    });
+    assert.equal(again.ok, true);
+  });
+  it("đặt PIN lần đầu: email lạ ở chế độ set_pin cũng bị khoá như nhau", async () => {
+    const t = makeStore(USERS);
+    // chọn email lạ mà đáp án giả là set_pin
+    let ghost = "g0@x.vn";
+    for (let i = 0; fakeStepFor(ghost) !== "set_pin"; i++) ghost = `g${i}@x.vn`;
+    for (let i = 0; i < 5; i++) {
+      await resetPasswordWithPin(t.deps, { email: ghost, ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1" });
+    }
+    const r = await resetPasswordWithPin(t.deps, { email: ghost, ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1" });
+    assert.equal(r.ok === false && r.code, "locked");
   });
 });

@@ -14,14 +14,15 @@ create table if not exists public.password_recovery_pins (
   updated_at timestamptz not null default now()
 );
 
--- Mỗi lần thử PIN sai ghi 1 dòng; email_key là sha256 của email đã chuẩn hoá
+-- Mỗi lần thử ghi 1 dòng (scope: recover/change_pin = PIN/mật khẩu sai, step = nhập
+-- email ở bước 1, set_pin = đặt PIN lần đầu); email_key là sha256 của email đã chuẩn hoá
 -- (không lưu email thô của người lạ gõ vào). Dùng để khoá 5 lần sai / 15 phút.
 create table if not exists public.password_recovery_attempts (
   id bigint generated always as identity primary key,
   email_key text not null,
   ip text not null default '',
   scope text not null default 'recover'
-    check (scope in ('recover', 'change_pin')),
+    check (scope in ('recover', 'change_pin', 'step', 'set_pin')),
   created_at timestamptz not null default now()
 );
 

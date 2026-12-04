@@ -22,6 +22,11 @@ const IP = "10.0.0.1";
 const anon = () => createClient(url, anonKey, { auth: { persistSession: false } });
 const log = (m: string) => console.log(`✔ ${m}`);
 
+async function stepOf(address: string, ip = IP) {
+  const r = await getRecoveryStep(deps, { email: address, ip });
+  return r.ok ? r.data.step : "locked";
+}
+
 async function canLogin(password: string) {
   const { error } = await anon().auth.signInWithPassword({ email, password });
   return !error;
@@ -37,13 +42,13 @@ const userId = created.user.id;
 
 try {
   // 1) Chưa có PIN → đặt PIN + mật khẩu mới
-  assert.equal(await getRecoveryStep(deps, email), "set_pin");
+  assert.equal(await stepOf(email), "set_pin");
   const first = await resetPasswordWithPin(deps, {
     email, ip: IP, pin: "482913", confirmPin: "482913", password: "Matkhau1",
   });
   assert.equal(first.ok, true);
   assert.equal(await canLogin("Matkhau1"), true);
-  assert.equal(await getRecoveryStep(deps, email), "enter_pin");
+  assert.equal(await stepOf(email), "enter_pin");
   log("chưa có PIN: đặt PIN rồi đặt mật khẩu, đăng nhập được bằng mật khẩu mới");
 
   // 2) Mã băm lưu thật, không phải PIN rõ
@@ -107,7 +112,7 @@ try {
   assert.equal(denied.ok, false);
   const reset = await resetStaffPin(deps, { actorId: userId, actorRole: "technical", targetId: userId, ip: IP });
   assert.equal(reset.ok, true);
-  assert.equal(await getRecoveryStep(deps, email), "set_pin");
+  assert.equal(await stepOf(email), "set_pin");
   log("quản lý xoá PIN → quay về đặt PIN mới; vai trò khác bị từ chối");
 
   // 7) Nhật ký không chứa PIN
@@ -119,6 +124,16 @@ try {
   assert.ok(events?.some((e) => e.event === "pin_reset_by_manager"));
   assert.ok(events?.some((e) => e.event === "password_reset"));
   log("nhật ký đủ sự kiện, không chứa PIN");
+
+  // 7b) Bước 1: tối đa 5 lần/15 phút theo email+IP rồi khoá (mốc thời gian các lần
+  // trước đã bị đẩy lùi ở bước 4 nên đếm lại từ đầu): lần 1-5 qua, lần 6 khoá.
+  const results: string[] = [];
+  for (let i = 0; i < 6; i++) results.push(await stepOf(email));
+  // (một lần bước 1 ở mục 6 đã tính vào cửa sổ hiện tại nên khoá có thể tới sớm hơn 1 lần)
+  assert.notEqual(results[0], "locked");
+  assert.equal(results[5], "locked");
+  assert.ok(results.indexOf("locked") <= 5);
+  log("nhập email: quá 5 lần trong 15 phút thì bị khoá");
 
   // 8) Email lạ: không lộ
   const ghost = await resetPasswordWithPin(deps, { email: "nobody@example.test", ip: IP, pin: "000001", confirmPin: "000001", password: "Khac12345" });
