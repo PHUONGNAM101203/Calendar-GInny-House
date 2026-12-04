@@ -1,6 +1,7 @@
 import { requireProfile } from "@/lib/auth";
 import { Separator } from "@/components/ui/separator";
 import AccountForm from "@/components/account/AccountForm";
+import ChangePinCard from "@/components/account/ChangePinCard";
 
 export default async function AccountPage() {
   const profile = await requireProfile();
@@ -13,6 +14,7 @@ export default async function AccountPage() {
       </div>
       <Separator />
       <AccountForm profile={profile} />
+      <ChangePinCard />
     </div>
   );
 }
