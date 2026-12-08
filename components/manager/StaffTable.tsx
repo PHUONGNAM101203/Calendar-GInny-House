@@ -70,14 +70,18 @@ export default function StaffTable({
   branches,
   currentUserId,
   currentUserRole,
+  credentialUserRole,
 }: {
   staff: StaffRow[];
   branches: Branch[];
   currentUserId: string;
   currentUserRole: Role;
+  // Vai trò xét quyền đặt lại mật khẩu/PIN (credentialRole trong
+  // lib/ceo-grants.ts) — có thể khác currentUserRole với người được cấp CEO.
+  credentialUserRole: Role;
 }) {
   const canDeactivate = currentUserRole === "technical";
-  const canResetPassword = canResetStaffPassword(currentUserRole);
+  const canResetPassword = canResetStaffPassword(credentialUserRole);
 
   return (
     <TableScroller visibleRows={10}>

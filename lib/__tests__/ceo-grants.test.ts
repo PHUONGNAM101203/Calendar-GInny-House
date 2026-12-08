@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveAuthRole, withAuthRole } from "@/lib/ceo-grants";
+import { credentialRole, resolveAuthRole, withAuthRole } from "@/lib/ceo-grants";
 import { permKey, type GroupPermissionType } from "@/lib/permissions";
 import {
   ROLE_LABELS,
@@ -11,6 +11,7 @@ import {
   canCreateShiftFor,
   canManageAttendanceFor,
   canManageHolidays,
+  canResetStaffPassword,
   canResetStaffTarget,
   canSeeOthersPendingOnCalendar,
   canViewAttendanceSummaryFor,
@@ -45,8 +46,17 @@ function opsGroupPermissions(): Set<string> {
 const PERMS = opsGroupPermissions();
 const OUTSIDE_COO_GROUP: Role[] = ["teacher", "student_affairs", "teaching_assistant", "collaborator", "training_director"];
 
-const cuc = withAuthRole({ id: "u-cuc", full_name: "Phạm Hồng Cúc", role: "coo" as Role }, true);
-const otherCoo = withAuthRole({ id: "u-coo-2", full_name: "GĐ Vận Hành khác", role: "coo" as Role }, false);
+// Mặc định khi cấp: KHÔNG kèm quyền đặt lại mật khẩu/PIN (cột
+// can_reset_credentials mặc định false trong 0099).
+const cuc = withAuthRole(
+  { id: "u-cuc", full_name: "Phạm Hồng Cúc", role: "coo" as Role },
+  { can_reset_credentials: false }
+);
+const cucWithReset = withAuthRole(
+  { id: "u-cuc", full_name: "Phạm Hồng Cúc", role: "coo" as Role },
+  { can_reset_credentials: true }
+);
+const otherCoo = withAuthRole({ id: "u-coo-2", full_name: "GĐ Vận Hành khác", role: "coo" as Role }, null);
 
 describe("resolveAuthRole / withAuthRole", () => {
   it("được cấp thì phân quyền như ceo, không cấp thì giữ role thật", () => {
@@ -69,14 +79,14 @@ describe("resolveAuthRole / withAuthRole", () => {
   });
 
   it("CEO thật có dòng cấp thừa vẫn là CEO thật (has_ceo_grant=false)", () => {
-    const gin = withAuthRole({ id: "u-gin", role: "ceo" as Role }, true);
+    const gin = withAuthRole({ id: "u-gin", role: "ceo" as Role }, { can_reset_credentials: false });
     assert.equal(gin.role, "ceo");
     assert.equal(gin.has_ceo_grant, false);
   });
 
   it("không đổi object gốc (immutable)", () => {
     const original = { id: "x", role: "coo" as Role };
-    const out = withAuthRole(original, true);
+    const out = withAuthRole(original, { can_reset_credentials: false });
     assert.equal(original.role, "coo");
     assert.notEqual(out, original);
   });
@@ -101,9 +111,38 @@ describe("chị Cúc (coo + cấp quyền CEO) làm được như CEO ngoài nh�
     assert.equal(canAccessManagerPage(cuc.role), true);
   });
 
-  it("không đặt lại được PIN/mật khẩu của CEO thật", () => {
-    assert.equal(canResetStaffTarget(cuc.role, cuc.id, "ceo", "u-gin"), false);
-    assert.equal(canResetStaffTarget(cuc.role, cuc.id, "teacher", "u-teacher"), true);
+});
+
+describe("đặt lại mật khẩu/PIN: tắt riêng được trong grant (can_reset_credentials)", () => {
+  it("mặc định (false): như coo thường, không đặt lại được cho ai", () => {
+    assert.equal(cuc.can_reset_credentials, false);
+    assert.equal(credentialRole(cuc), "coo");
+    assert.equal(canResetStaffPassword(credentialRole(cuc)), false);
+    assert.equal(canResetStaffTarget(credentialRole(cuc), cuc.id, "teacher", "u-teacher"), false);
+    assert.equal(canResetStaffTarget(credentialRole(cuc), cuc.id, "technical", "u-tech"), false);
+  });
+
+  it("mặc định vẫn giữ quyền ngày lễ như CEO", () => {
+    assert.equal(canManageHolidays(cuc.role), true);
+  });
+
+  it("bật (true): đặt lại được cho nhân viên, nhưng không bao giờ cho CEO thật", () => {
+    assert.equal(credentialRole(cucWithReset), "ceo");
+    assert.equal(canResetStaffPassword(credentialRole(cucWithReset)), true);
+    assert.equal(canResetStaffTarget(credentialRole(cucWithReset), cuc.id, "teacher", "u-teacher"), true);
+    // Anh chọn Q512=B: chị Cúc đặt lại được cả tài khoản Kỹ thuật, như CEO.
+    assert.equal(canResetStaffTarget(credentialRole(cucWithReset), cuc.id, "technical", "u-tech"), true);
+    assert.equal(canResetStaffTarget(credentialRole(cucWithReset), cuc.id, "training_director", "u-td"), true);
+    assert.equal(canResetStaffTarget(credentialRole(cucWithReset), cuc.id, "ceo", "u-gin"), false);
+  });
+
+  it("không được cấp hoặc CEO thật: credentialRole = role", () => {
+    assert.equal(credentialRole(otherCoo), "coo");
+    assert.equal(canResetStaffTarget(credentialRole(otherCoo), otherCoo.id, "teacher", "u-teacher"), false);
+    const gin = withAuthRole({ id: "u-gin", role: "ceo" as Role }, null);
+    assert.equal(credentialRole(gin), "ceo");
+    const tech = withAuthRole({ id: "u-tech", role: "technical" as Role }, null);
+    assert.equal(credentialRole(tech), "technical");
   });
 });
 
@@ -132,7 +171,7 @@ describe("GĐ Vận Hành khác (không cấp) vẫn bị chặn ngoài nhóm", 
 describe("các role khác không được cấp thì không đổi gì", () => {
   for (const role of ["training_director", "hr", "teacher", "student_affairs"] as Role[]) {
     it(`${role} không thành ceo khi không có dòng cấp`, () => {
-      const p = withAuthRole({ id: `u-${role}`, role }, false);
+      const p = withAuthRole({ id: `u-${role}`, role }, null);
       assert.equal(p.role, role);
       assert.equal(isCeo(p.role), false);
       assert.equal(canManageHolidays(p.role), false);

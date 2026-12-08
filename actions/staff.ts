@@ -8,6 +8,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireManager } from "@/lib/auth";
 import { emitNotifications } from "@/lib/notifications-emit";
 import { ROLE_LABELS, canResetStaffPassword } from "@/lib/roles";
+import { credentialRole } from "@/lib/ceo-grants";
 import type { ActionResult, Role } from "@/types";
 
 // Every notification in this file is addressed to the staff member whose
@@ -309,7 +310,9 @@ export async function createPasswordResetLinkAction(
   profileId: string
 ): Promise<ActionResult<{ link: string; email: string }>> {
   const manager = await requireManager();
-  if (!canResetStaffPassword(manager.role)) {
+  // credentialRole: người được cấp quyền CEO mà chưa bật can_reset_credentials
+  // thì xét như role thật (0099).
+  if (!canResetStaffPassword(credentialRole(manager))) {
     return { ok: false, error: "Chỉ Tổng Giám Đốc và Kỹ thuật mới tạo được liên kết này" };
   }
   // Quyền CEO được cấp theo tài khoản (0099) không bao giờ phủ tới tài khoản

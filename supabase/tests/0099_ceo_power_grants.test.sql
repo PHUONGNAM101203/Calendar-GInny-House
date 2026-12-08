@@ -38,9 +38,11 @@ select p, (select id from public.branches where code = 'CS1')
 from unnest(array['00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2']::uuid[]) p
 on conflict do nothing;
 
--- Cấp quyền CEO cho đúng tài khoản "Cúc (thử)" — đây là câu sẽ chạy tay trên DB thật.
-insert into public.ceo_power_grants (profile_id, reason)
-values ('00000000-0000-0000-0000-0000000000c1', 'test 0099');
+-- Cấp quyền CEO cho đúng tài khoản "Cúc (thử)" — giống câu sẽ chạy tay trên
+-- DB thật (anh chọn Q512=B: bật cả đặt lại mật khẩu/PIN).
+insert into public.ceo_power_grants (profile_id, reason, can_reset_credentials)
+values ('00000000-0000-0000-0000-0000000000c1', 'test 0099', true)
+on conflict (profile_id) do nothing;
 
 -- Ca của GV1 để thử sửa / chuyển.
 insert into public.shifts (id, branch_id, assignee_id, start_at, end_at, note)
@@ -67,6 +69,8 @@ select pg_temp.check(public.has_ceo_grant(), 'T01 Cúc: has_ceo_grant() = true')
 select pg_temp.check(public.is_ceo(), 'T02 Cúc: is_ceo() = true');
 select pg_temp.check((select role from public.profiles where id = '00000000-0000-0000-0000-0000000000c1') = 'coo',
                      'T03 Cúc: role trong profiles vẫn là coo (chức danh không đổi)');
+select pg_temp.check(public.my_ceo_grant() = '{"can_reset_credentials": true}'::jsonb,
+                     'T14 Cúc: my_ceo_grant() báo có kèm đặt lại mật khẩu/PIN');
 
 -- Sửa ca của giáo viên (RLS shifts_update_manager → can_manage_shift_for).
 with u as (update public.shifts set note = 'cuc sua' where id = '00000000-0000-0000-0000-00000000f001' returning 1)
@@ -104,12 +108,18 @@ do $$ begin
     raise exception 'FAIL: T13 Cúc xoá được dòng cấp quyền';
   exception when insufficient_privilege then raise notice 'PASS: T13 Cúc: không xoá được ceo_power_grants';
   end;
+  begin
+    update public.ceo_power_grants set can_reset_credentials = true;
+    raise exception 'FAIL: T15 Cúc sửa được dòng cấp quyền';
+  exception when insufficient_privilege then raise notice 'PASS: T15 Cúc: không tự sửa can_reset_credentials được';
+  end;
 end $$;
 
 -- ============================================================ GĐ Vận Hành khác (không cấp)
 select pg_temp.login('00000000-0000-0000-0000-0000000000c2');
 select pg_temp.check(not public.has_ceo_grant(), 'T20 coo2: has_ceo_grant() = false');
 select pg_temp.check(not public.is_ceo(), 'T21 coo2: is_ceo() = false');
+select pg_temp.check(public.my_ceo_grant() is null, 'T31 coo2: my_ceo_grant() = null');
 
 with u as (update public.shifts set note = 'coo2 sua' where id = '00000000-0000-0000-0000-00000000f001' returning 1)
 select pg_temp.check((select count(*) from u) = 0, 'T22 coo2: sửa ca giáo viên bị chặn (0 dòng)');
@@ -162,6 +172,19 @@ with u as (update public.shifts set note = 'gv sua' where id = '00000000-0000-00
 select pg_temp.check((select count(*) from u) = 0, 'T43 Giáo viên: sửa ca người khác bị chặn');
 select pg_temp.check(not public.has_ceo_grant(), 'T44 Giáo viên: has_ceo_grant() = false');
 
+-- Cột can_reset_credentials mặc định false khi INSERT không ghi rõ.
+reset role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+insert into public.ceo_power_grants (profile_id, reason) values ('00000000-0000-0000-0000-0000000000d1', 'thu mac dinh');
+set local role authenticated;
+select pg_temp.login('00000000-0000-0000-0000-0000000000d1');
+select pg_temp.check(public.my_ceo_grant() = '{"can_reset_credentials": false}'::jsonb,
+                     'T45 Cấp không ghi rõ: can_reset_credentials mặc định false');
+reset role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+delete from public.ceo_power_grants where profile_id = '00000000-0000-0000-0000-0000000000d1';
+set local role authenticated;
+
 -- ============================================================ thu hồi / vô hiệu hoá
 reset role;
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
@@ -169,6 +192,8 @@ update public.profiles set deactivated_at = now() where id = '00000000-0000-0000
 set local role authenticated;
 select pg_temp.login('00000000-0000-0000-0000-0000000000c1');
 select pg_temp.check(not public.has_ceo_grant(), 'T50 Cúc bị vô hiệu hoá: mất quyền CEO dù còn dòng cấp');
+select pg_temp.check(not public.is_ceo() and public.my_ceo_grant() is null,
+                     'T53 Cúc bị vô hiệu hoá: is_ceo() và my_ceo_grant() cũng mất');
 
 reset role;
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
