@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireManager } from "@/lib/auth";
 import { emitNotifications } from "@/lib/notifications-emit";
-import { ROLE_LABELS, canResetStaffPassword } from "@/lib/roles";
+import { ROLE_LABELS, canChangeStaffRole, canChangeStaffRoleTo, canCreateResetLinkFor, canResetStaffPassword } from "@/lib/roles";
 import { credentialRole } from "@/lib/ceo-grants";
 import type { ActionResult, Role } from "@/types";
 
@@ -93,11 +93,32 @@ export async function updateStaffBranchesAction(
   return { ok: true, data: undefined };
 }
 
+// Thông báo cho lỗi từ trigger profiles_role_change_ceo_only (0100). Lớp
+// chặn sớm bên dưới đã bắt các trường hợp này; đây là lưới cuối khi app và DB
+// lệch nhau (vd. quyền CEO vừa bị thu hồi giữa chừng).
+function mapStaffRoleError(message: string): string {
+  if (message.includes("role_change_self_forbidden")) return "Không thể tự đổi vai trò của chính mình";
+  if (message.includes("role_change_ceo_only")) return "Chỉ Tổng Giám Đốc mới được đổi vai trò";
+  if (message.includes("role_change_real_ceo_only")) {
+    return "Chỉ Tổng Giám Đốc thật mới được gán hoặc gỡ vai trò Tổng Giám Đốc";
+  }
+  return "Không thể cập nhật vai trò";
+}
+
 export async function updateStaffRoleAction(
   profileId: string,
   role: Role
 ): Promise<ActionResult> {
   const manager = await requireManager();
+  if (!canChangeStaffRole(manager.role, manager.id, profileId)) {
+    return {
+      ok: false,
+      error:
+        profileId === manager.id
+          ? "Không thể tự đổi vai trò của chính mình"
+          : "Chỉ Tổng Giám Đốc mới được đổi vai trò",
+    };
+  }
   const supabase = await createClient();
   // Read before the update: afterwards the old role is gone, and a message
   // that only names the new one tells the person nothing they can act on.
@@ -106,6 +127,12 @@ export async function updateStaffRoleAction(
     .select("role")
     .eq("id", profileId)
     .maybeSingle<{ role: Role }>();
+  if (!before) return { ok: false, error: "Không tìm thấy nhân viên" };
+  // Gán/gỡ role ceo: chỉ CEO thật (DB chặn thật ở 0100, role_change_real_ceo_only).
+  const actor = { role: manager.role, id: manager.id, hasCeoGrant: manager.has_ceo_grant };
+  if (!canChangeStaffRoleTo(actor, profileId, before.role, role)) {
+    return { ok: false, error: "Chỉ Tổng Giám Đốc thật mới được gán hoặc gỡ vai trò Tổng Giám Đốc" };
+  }
   // Same "read the row back" requirement as updateStaffBranchAction above —
   // a manager changing someone else's role also goes through the
   // profiles_update_manager RLS policy, and a bare .update() would silently
@@ -117,7 +144,7 @@ export async function updateStaffRoleAction(
     .select("id, role")
     .maybeSingle();
 
-  if (error) return { ok: false, error: "Không thể cập nhật vai trò" };
+  if (error) return { ok: false, error: mapStaffRoleError(error.message) };
   if (!data || data.role !== role) {
     return {
       ok: false,
@@ -292,8 +319,8 @@ export async function updateStaffCoversReceptionAction(
 
 // Soft-delete only — reversible, keeps every shift/request/attendance row
 // intact for history. Login is blocked in requireProfile() (lib/auth.ts),
-// not here. Restricted to technical, unlike updateStaffRoleAction/
-// updateStaffBranchesAction above which any manager-tier role can call —
+// not here. Restricted to technical, unlike updateStaffBranchesAction above
+// which any manager-tier role can call (role changes are CEO-only, 0100) —
 // deactivation is a much larger blast radius than a role/branch edit.
 // Tạo liên kết đặt lại mật khẩu dùng một lần, KHÔNG gửi email.
 //
@@ -315,19 +342,27 @@ export async function createPasswordResetLinkAction(
   if (!canResetStaffPassword(credentialRole(manager))) {
     return { ok: false, error: "Chỉ Tổng Giám Đốc và Kỹ thuật mới tạo được liên kết này" };
   }
+  // Đọc role đối tượng bằng admin client để RLS không làm "không thấy dòng"
+  // thành "được phép"; không tìm thấy hồ sơ thì từ chối.
+  const { data: targetProfile } = await supabaseAdmin
+    .from("profiles")
+    .select("role")
+    .eq("id", profileId)
+    .maybeSingle<{ role: Role }>();
+  if (!targetProfile) {
+    return { ok: false, error: "Không tìm thấy nhân viên" };
+  }
   // Quyền CEO được cấp theo tài khoản (0099) không bao giờ phủ tới tài khoản
   // của chính Tổng Giám Đốc: liên kết này là một đường vào tài khoản, nên
-  // người được cấp không được dùng nó để chiếm tài khoản CEO thật. Luồng PIN
+  // người được cấp không được dùng nó để chiếm tài khoản CEO thật (kể cả khi
+  // đã bật can_reset_credentials, lúc đó credentialRole trả "ceo"). Luồng PIN
   // đã chặn sẵn việc này qua canResetStaffTarget.
-  if (manager.has_ceo_grant) {
-    const { data: targetProfile } = await supabaseAdmin
-      .from("profiles")
-      .select("role")
-      .eq("id", profileId)
-      .maybeSingle<{ role: Role }>();
-    if (!targetProfile || targetProfile.role === "ceo") {
-      return { ok: false, error: "Bạn không có quyền tạo liên kết cho tài khoản này" };
-    }
+  if (manager.has_ceo_grant && targetProfile.role === "ceo") {
+    return { ok: false, error: "Bạn không có quyền tạo liên kết cho tài khoản này" };
+  }
+  // Tài khoản CEO: chỉ CEO mới tạo được liên kết (canCreateResetLinkFor).
+  if (!canCreateResetLinkFor(credentialRole(manager), targetProfile.role)) {
+    return { ok: false, error: "Chỉ Tổng Giám Đốc mới tạo được liên kết cho tài khoản Tổng Giám Đốc" };
   }
 
   // Email không nằm ở profiles mà ở auth.users, nên phải hỏi qua admin API.
