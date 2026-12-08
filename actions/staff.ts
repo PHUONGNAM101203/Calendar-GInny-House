@@ -312,6 +312,20 @@ export async function createPasswordResetLinkAction(
   if (!canResetStaffPassword(manager.role)) {
     return { ok: false, error: "Chỉ Tổng Giám Đốc và Kỹ thuật mới tạo được liên kết này" };
   }
+  // Quyền CEO được cấp theo tài khoản (0099) không bao giờ phủ tới tài khoản
+  // của chính Tổng Giám Đốc: liên kết này là một đường vào tài khoản, nên
+  // người được cấp không được dùng nó để chiếm tài khoản CEO thật. Luồng PIN
+  // đã chặn sẵn việc này qua canResetStaffTarget.
+  if (manager.has_ceo_grant) {
+    const { data: targetProfile } = await supabaseAdmin
+      .from("profiles")
+      .select("role")
+      .eq("id", profileId)
+      .maybeSingle<{ role: Role }>();
+    if (!targetProfile || targetProfile.role === "ceo") {
+      return { ok: false, error: "Bạn không có quyền tạo liên kết cho tài khoản này" };
+    }
+  }
 
   // Email không nằm ở profiles mà ở auth.users, nên phải hỏi qua admin API.
   const { data: target, error: lookupError } = await supabaseAdmin.auth.admin.getUserById(profileId);

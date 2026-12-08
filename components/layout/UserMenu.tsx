@@ -22,7 +22,15 @@ import {
 import { ROLE_LABELS, isManagerRole, canAccessManagerPage } from "@/lib/roles";
 import type { Role } from "@/types";
 
-export default function UserMenu({ fullName, role }: { fullName: string; role: Role }) {
+export default function UserMenu({
+  fullName,
+  role,
+  displayRole,
+}: {
+  fullName: string;
+  role: Role;
+  displayRole: Role;
+}) {
   const isManager = isManagerRole(role);
   const canAccessManager = canAccessManagerPage(role);
   const trimmed = fullName.trim();
@@ -48,7 +56,7 @@ export default function UserMenu({ fullName, role }: { fullName: string; role: R
             <span className="truncate">{fullName}</span>
           </span>
           <Badge variant={isManager ? "gold" : "secondary"} className="shrink-0">
-            {ROLE_LABELS[role]}
+            {ROLE_LABELS[displayRole]}
           </Badge>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
