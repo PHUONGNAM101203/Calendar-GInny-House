@@ -6,6 +6,8 @@
 -- BEFORE UPDATE như app thật.
 --
 -- Chạy trên DB CHƯA có 0100 thì phải FAIL ở T01 (lỗ tự nâng quyền còn mở).
+-- Chạy được cả khi có hoặc chưa có 0099. Các đường của người có grant CEO
+-- (0099) nằm ở 0100_role_change_with_0099.test.sql.
 --
 -- Chuẩn bị (CHỈ DB cục bộ): Supabase CLI bản mới không tự cấp quyền DML trên
 -- bảng public như DB thật đang có. Chạy một lần trước để giống prod:
@@ -149,6 +151,13 @@ select pg_temp.check(
 select pg_temp.check(
   pg_temp.try($q$update public.profiles set full_name = 'CEO sửa tên' where id = '00000000-0000-0000-0000-000000010c00'$q$) = '1',
   'T17 CEO sửa tên mình: được');
+-- CEO thật gán rồi gỡ role ceo của người khác: được (nhánh role_change_real_ceo_only).
+select pg_temp.check(
+  pg_temp.try($q$update public.profiles set role = 'ceo' where id = '00000000-0000-0000-0000-000000010e02'$q$) = '1'
+  and pg_temp.role_of('00000000-0000-0000-0000-000000010e02') = 'ceo'
+  and pg_temp.try($q$update public.profiles set role = 'teacher' where id = '00000000-0000-0000-0000-000000010e02'$q$) = '1'
+  and pg_temp.role_of('00000000-0000-0000-0000-000000010e02') = 'teacher',
+  'T22 CEO thật gán rồi gỡ role ceo của người khác: được');
 
 -- ============================================================ nhân viên thường
 select pg_temp.login('00000000-0000-0000-0000-000000010e02');

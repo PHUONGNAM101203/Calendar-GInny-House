@@ -26,16 +26,22 @@
 -- vẫn chạy như trước. secondary_role / covers_reception vẫn do quản lý sửa:
 -- CHECK constraint (0085) giới hạn chúng, không thể dùng để lên ceo.
 --
--- PHỐI HỢP VỚI PR #5 (0099_ceo_power_grants): trigger dùng public.is_ceo().
--- Trên main hiện tại is_ceo() = role thật là 'ceo'. Khi 0099 lên, is_ceo()
--- thêm nhánh "có dòng cấp quyền CEO còn hiệu lực", nên người được cấp quyền
--- CEO tự động đổi được role của NGƯỜI KHÁC như CEO, không cần sửa gì ở đây.
--- Nhánh "không tự đổi role của mình" chỉ chặn dòng của chính người được cấp;
--- họ VẪN gán/gỡ được role 'ceo' cho người khác (kể cả một tài khoản thứ hai
--- của mình) — đúng mặc định "người có grant đổi role như CEO", chờ anh Nam
--- quyết có siết thành "chỉ CEO thật đụng tới role ceo" hay không. Migration này KHÔNG phụ thuộc
--- 0099 (is_ceo() có từ 0010); đánh số 0100 để không đụng số 0099 của PR #5.
+-- PHỐI HỢP VỚI 0099_ceo_power_grants (PR #5, đã gộp): trigger dùng
+-- public.is_ceo() cho việc đổi role NÓI CHUNG. Từ 0099, is_ceo() có thêm
+-- nhánh "có dòng cấp quyền CEO còn hiệu lực", nên người được cấp quyền CEO
+-- đổi được role của người khác như CEO.
 --
+-- NGOẠI LỆ: gán hoặc gỡ role 'ceo' (old.role = 'ceo' hoặc new.role = 'ceo')
+-- chỉ CEO THẬT (profiles.role = 'ceo' của người gọi, KHÔNG tính dòng cấp) và
+-- service_role làm được. Lý do: nếu người có grant gán được 'ceo', họ đặt một
+-- tài khoản phụ (tự đăng ký ở /register) thành CEO thật, rồi tài khoản phụ đó
+-- đặt ngược role của họ thành 'ceo' — thu hồi grant xong họ vẫn là CEO vĩnh
+-- viễn. Grant được thiết kế để thu hồi được; role 'ceo' thì không. Hạ CEO thật
+-- xuống cũng khoá được chủ tài khoản cao nhất. Vì vậy nhánh này đọc thẳng
+-- profiles.role, không gọi is_ceo(). Hàm là SECURITY DEFINER để lần đọc đó
+-- không phụ thuộc RLS của người gọi (auth.uid() vẫn là người gọi).
+-- Phía app khớp ở lib/roles.ts canChangeStaffRoleTo / canTouchCeoRole.
+
 -- Bỏ qua kiểm tra khi không có JWT (auth.role() null: kết nối thẳng bằng
 -- postgres, chạy migration qua Management API) — xem bài học ở 0085: migration
 -- chạy với auth.uid() null, không được để trigger chặn chính migration.
@@ -43,6 +49,7 @@
 create or replace function public.guard_profile_role_change()
 returns trigger
 language plpgsql
+security definer
 set search_path = public
 as $$
 begin
@@ -61,6 +68,16 @@ begin
 
   if not public.is_ceo() then
     raise exception 'role_change_ceo_only: Chỉ Tổng Giám Đốc mới được đổi vai trò'
+      using errcode = '42501';
+  end if;
+
+  -- Gán hoặc gỡ role 'ceo': chỉ CEO thật, không tính quyền CEO được cấp (0099).
+  if (old.role = 'ceo' or new.role = 'ceo')
+     and not exists (
+       select 1 from public.profiles p
+       where p.id = auth.uid() and p.role = 'ceo'
+     ) then
+    raise exception 'role_change_real_ceo_only: Chỉ Tổng Giám Đốc thật mới được gán hoặc gỡ vai trò Tổng Giám Đốc'
       using errcode = '42501';
   end if;
 

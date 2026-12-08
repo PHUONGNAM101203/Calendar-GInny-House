@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireManager } from "@/lib/auth";
 import { emitNotifications } from "@/lib/notifications-emit";
-import { ROLE_LABELS, canChangeStaffRole, canCreateResetLinkFor, canResetStaffPassword } from "@/lib/roles";
+import { ROLE_LABELS, canChangeStaffRole, canChangeStaffRoleTo, canCreateResetLinkFor, canResetStaffPassword } from "@/lib/roles";
 import { credentialRole } from "@/lib/ceo-grants";
 import type { ActionResult, Role } from "@/types";
 
@@ -99,6 +99,9 @@ export async function updateStaffBranchesAction(
 function mapStaffRoleError(message: string): string {
   if (message.includes("role_change_self_forbidden")) return "Không thể tự đổi vai trò của chính mình";
   if (message.includes("role_change_ceo_only")) return "Chỉ Tổng Giám Đốc mới được đổi vai trò";
+  if (message.includes("role_change_real_ceo_only")) {
+    return "Chỉ Tổng Giám Đốc thật mới được gán hoặc gỡ vai trò Tổng Giám Đốc";
+  }
   return "Không thể cập nhật vai trò";
 }
 
@@ -124,6 +127,12 @@ export async function updateStaffRoleAction(
     .select("role")
     .eq("id", profileId)
     .maybeSingle<{ role: Role }>();
+  if (!before) return { ok: false, error: "Không tìm thấy nhân viên" };
+  // Gán/gỡ role ceo: chỉ CEO thật (DB chặn thật ở 0100, role_change_real_ceo_only).
+  const actor = { role: manager.role, id: manager.id, hasCeoGrant: manager.has_ceo_grant };
+  if (!canChangeStaffRoleTo(actor, profileId, before.role, role)) {
+    return { ok: false, error: "Chỉ Tổng Giám Đốc thật mới được gán hoặc gỡ vai trò Tổng Giám Đốc" };
+  }
   // Same "read the row back" requirement as updateStaffBranchAction above —
   // a manager changing someone else's role also goes through the
   // profiles_update_manager RLS policy, and a bare .update() would silently

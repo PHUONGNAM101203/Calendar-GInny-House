@@ -206,9 +206,30 @@ export function isCeo(role: Role): boolean {
 // tự nâng lên ceo được. Đây chỉ là lớp giao diện/thông báo; ranh giới thật là
 // trigger profiles_role_change_ceo_only (0100_role_change_ceo_only.sql), dùng
 // is_ceo() — giữ hai bên khớp nhau. Người được cấp quyền CEO theo tài khoản
-// (0099, PR #5) có role phân quyền "ceo" nên tự động được, giống phía DB.
+// (0099) có role phân quyền "ceo" nên được đổi role NÓI CHUNG, giống phía DB;
+// riêng role "ceo" xem canTouchCeoRole / canChangeStaffRoleTo.
 export function canChangeStaffRole(actorRole: Role, actorId: string, targetId: string): boolean {
   return actorRole === "ceo" && actorId !== targetId;
+}
+
+// Gán hoặc gỡ role "ceo": chỉ CEO THẬT, không tính quyền CEO được cấp (0099).
+// Nếu không, người có grant đặt một tài khoản phụ thành CEO thật rồi để tài
+// khoản đó nâng ngược mình — thu hồi grant cũng không lấy lại được. Khớp nhánh
+// role_change_real_ceo_only trong trigger 0100.
+export function canTouchCeoRole(actorRole: Role, actorHasCeoGrant: boolean): boolean {
+  return actorRole === "ceo" && !actorHasCeoGrant;
+}
+
+// Đổi role của targetId từ fromRole sang toRole.
+export function canChangeStaffRoleTo(
+  actor: { role: Role; id: string; hasCeoGrant: boolean },
+  targetId: string,
+  fromRole: Role,
+  toRole: Role
+): boolean {
+  if (!canChangeStaffRole(actor.role, actor.id, targetId)) return false;
+  if (fromRole === "ceo" || toRole === "ceo") return canTouchCeoRole(actor.role, actor.hasCeoGrant);
+  return true;
 }
 
 // Shift-request approval: CEO approves anyone; coo/training_director/hr only
@@ -371,9 +392,13 @@ export function canResetStaffPassword(role: Role): boolean {
 // liên kết. Trước đây luồng liên kết không kiểm đối tượng nên Kỹ thuật tạo
 // được liên kết vào tài khoản CEO — tức chiếm được tài khoản cao nhất. Luồng
 // PIN/mật khẩu tạm đã chặn việc này sẵn qua canResetStaffTarget.
-export function canCreateResetLinkFor(actorRole: Role, targetRole: Role): boolean {
+// actorRole là credentialRole (lib/ceo-grants.ts). Người được cấp quyền CEO
+// (0099) không bao giờ tạo được liên kết cho tài khoản CEO thật, kể cả khi đã
+// bật can_reset_credentials (lúc đó credentialRole = "ceo").
+export function canCreateResetLinkFor(actorRole: Role, targetRole: Role, actorHasCeoGrant = false): boolean {
   if (!canResetStaffPassword(actorRole)) return false;
-  return targetRole !== "ceo" || actorRole === "ceo";
+  if (targetRole !== "ceo") return true;
+  return actorRole === "ceo" && !actorHasCeoGrant;
 }
 
 // Đặt lại mật khẩu/PIN cho một người cụ thể: người làm phải có quyền chung

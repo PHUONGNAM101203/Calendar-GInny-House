@@ -523,6 +523,7 @@ export default async function ManagerPage({
               currentUserId={manager.id}
               currentUserRole={manager.role}
               credentialUserRole={credentialRole(manager)}
+              currentUserHasCeoGrant={manager.has_ceo_grant}
             />
           </CardContent>
         </Card>

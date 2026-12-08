@@ -48,6 +48,7 @@ import {
   SECONDARY_ROLE_BY_PRIMARY,
   SECONDARY_ROLE_ELIGIBLE_ROLES,
   canChangeStaffRole,
+  canTouchCeoRole,
   canCoverReception,
   canCreateResetLinkFor,
   isManagerRole,
@@ -73,6 +74,7 @@ export default function StaffTable({
   currentUserId,
   currentUserRole,
   credentialUserRole,
+  currentUserHasCeoGrant,
 }: {
   staff: StaffRow[];
   branches: Branch[];
@@ -81,7 +83,11 @@ export default function StaffTable({
   // Vai trò xét quyền đặt lại mật khẩu/PIN (credentialRole trong
   // lib/ceo-grants.ts) — có thể khác currentUserRole với người được cấp CEO.
   credentialUserRole: Role;
+  // Quyền CEO đến từ bảng cấp (0099), không phải role thật: không đụng được
+  // role ceo và không tạo liên kết cho tài khoản CEO.
+  currentUserHasCeoGrant: boolean;
 }) {
+  const canAssignCeo = canTouchCeoRole(currentUserRole, currentUserHasCeoGrant);
   const canDeactivate = currentUserRole === "technical";
   const canResetPassword = canResetStaffPassword(credentialUserRole);
 
@@ -125,7 +131,11 @@ export default function StaffTable({
               <RoleAndBranchCells
                 member={member}
                 branches={branches}
-                canChangeRole={canChangeStaffRole(currentUserRole, currentUserId, member.id)}
+                canChangeRole={
+                  canChangeStaffRole(currentUserRole, currentUserId, member.id) &&
+                  (member.role !== "ceo" || canAssignCeo)
+                }
+                canAssignCeo={canAssignCeo}
               />
               {(canDeactivate || canResetPassword) && (
                 <td className="px-4 py-2 max-lg:block max-lg:px-0 max-lg:py-0">
@@ -133,7 +143,8 @@ export default function StaffTable({
                     <span className="text-xs text-muted-foreground">—</span>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      {canCreateResetLinkFor(currentUserRole, member.role) && (
+                      {canResetPassword &&
+                        canCreateResetLinkFor(credentialUserRole, member.role, currentUserHasCeoGrant) && (
                         <ResetPasswordButton member={member} />
                       )}
                       {canResetPassword && <ResetPinPasswordButton member={member} />}
@@ -372,12 +383,15 @@ function RoleAndBranchCells({
   member,
   branches,
   canChangeRole,
+  canAssignCeo,
 }: {
   member: StaffRow;
   branches: Branch[];
   // Chỉ Tổng Giám Đốc đổi được vai trò, và không cho tự đổi của chính mình
   // (canChangeStaffRole; DB chặn thật ở 0100).
   canChangeRole: boolean;
+  // Chỉ CEO thật mới gán được role ceo (canTouchCeoRole; 0100).
+  canAssignCeo: boolean;
 }) {
   const [role, setRole] = useState<Role>(member.role);
   const [secondaryRole, setSecondaryRole] = useState<Role | null>(member.secondary_role);
@@ -462,7 +476,7 @@ function RoleAndBranchCells({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ROLE_HIERARCHY.map((r) => (
+            {ROLE_HIERARCHY.filter((r) => r !== "ceo" || canAssignCeo || r === role).map((r) => (
               <SelectItem key={r} value={r}>
                 {ROLE_LABELS[r]}
               </SelectItem>
