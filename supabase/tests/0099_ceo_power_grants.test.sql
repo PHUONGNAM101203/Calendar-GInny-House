@@ -3,6 +3,16 @@
 -- Toàn bộ nằm trong một transaction và ROLLBACK ở cuối — không để lại dữ liệu.
 -- Mỗi kiểm tra chạy dưới role `authenticated` với JWT giả lập, tức là đi qua
 -- đúng RLS + hàm SECURITY DEFINER như app thật.
+--
+-- Chuẩn bị (CHỈ DB cục bộ): Supabase CLI bản mới không tự cấp quyền DML trên
+-- bảng public như DB thật đang có. Chạy một lần trước để giống prod (giữ
+-- nguyên REVOKE của ceo_power_grants):
+--   do $$ declare t text; begin
+--     for t in select tablename from pg_tables where schemaname='public' and tablename <> 'ceo_power_grants' loop
+--       execute format('grant all on public.%I to anon, authenticated, service_role', t);
+--     end loop; end $$;
+--   grant all on all sequences in schema public to anon, authenticated, service_role;
+--   grant all on public.ceo_power_grants to service_role;
 \set ON_ERROR_STOP 1
 begin;
 

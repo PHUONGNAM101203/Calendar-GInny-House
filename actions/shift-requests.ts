@@ -108,7 +108,7 @@ export async function requestShiftAction(input: unknown): Promise<ActionResult> 
   // See actions/leave.ts's requestLeaveAction for why this is wrapped in
   // after() rather than fire-and-forget.
   after(() =>
-    sendPushToShiftRequestApprovers(profile.role, {
+    sendPushToShiftRequestApprovers(profile.display_role, {
       title: "Đăng ký ca làm mới",
       body: `${profile.full_name} vừa gửi đăng ký ca làm`,
       url: "/manager",
@@ -147,7 +147,7 @@ export async function requestShiftChangeAction(input: unknown): Promise<ActionRe
   // See actions/leave.ts's requestLeaveAction for why this is wrapped in
   // after() rather than fire-and-forget.
   after(() =>
-    sendPushToShiftRequestApprovers(profile.role, {
+    sendPushToShiftRequestApprovers(profile.display_role, {
       title: "Yêu cầu đổi giờ ca",
       body: `${profile.full_name} xin đổi giờ một ca đã đăng ký`,
       url: "/manager",

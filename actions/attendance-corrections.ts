@@ -345,7 +345,7 @@ export async function requestAttendanceCorrectionsAction(
     // See actions/leave.ts's requestLeaveAction for why this is wrapped in
     // after() rather than fire-and-forget.
     after(() =>
-      sendPushToLeaveApprovers(profile.role, {
+      sendPushToLeaveApprovers(profile.display_role, {
         title: "Đơn giải trình công mới",
         body:
           succeededCount === 1
@@ -423,7 +423,7 @@ export async function requestCheckoutCorrectionAction(input: unknown): Promise<A
   revalidateAttendanceCorrectionPaths();
   // See requestAttendanceCorrectionsAction for why this is wrapped in after().
   after(() =>
-    sendPushToLeaveApprovers(profile.role, {
+    sendPushToLeaveApprovers(profile.display_role, {
       title: "Đơn giải trình công mới",
       body: `${profile.full_name} vừa gửi đơn giải trình giờ ra ca`,
       url: "/manager",
@@ -686,7 +686,7 @@ export async function requestSessionCorrectionAction(input: unknown): Promise<Ac
   revalidateAttendanceCorrectionPaths();
   // See requestAttendanceCorrectionsAction for why this is wrapped in after().
   after(() =>
-    sendPushToLeaveApprovers(profile.role, {
+    sendPushToLeaveApprovers(profile.display_role, {
       title: "Đơn giải trình công mới",
       body: `${profile.full_name} vừa gửi đơn giải trình giờ ra của một phiên chấm công tự do`,
       url: "/manager",

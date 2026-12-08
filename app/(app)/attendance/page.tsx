@@ -15,7 +15,7 @@ export default async function AttendancePage() {
   // Trợ giảng-eligible: primary role or secondary_role (kiêm nhiệm) — see
   // clock_in() (0056), which allows these profiles to clock in with no
   // matching shift, unlike everyone else.
-  const isTaEligible = profile.role === "teaching_assistant" || profile.secondary_role === "teaching_assistant";
+  const isTaEligible = profile.display_role === "teaching_assistant" || profile.secondary_role === "teaching_assistant";
   const branches = isTaEligible ? await getBranches() : [];
   const myBranches = branches.filter((b) => profile.branch_ids.includes(b.id));
 
