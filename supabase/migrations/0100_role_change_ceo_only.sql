@@ -30,8 +30,10 @@
 -- Trên main hiện tại is_ceo() = role thật là 'ceo'. Khi 0099 lên, is_ceo()
 -- thêm nhánh "có dòng cấp quyền CEO còn hiệu lực", nên người được cấp quyền
 -- CEO tự động đổi được role của NGƯỜI KHÁC như CEO, không cần sửa gì ở đây.
--- Riêng nhánh "không tự đổi role của mình" chặn người được cấp biến một quyền
--- cấp-thu-hồi-được thành role 'ceo' vĩnh viễn. Migration này KHÔNG phụ thuộc
+-- Nhánh "không tự đổi role của mình" chỉ chặn dòng của chính người được cấp;
+-- họ VẪN gán/gỡ được role 'ceo' cho người khác (kể cả một tài khoản thứ hai
+-- của mình) — đúng mặc định "người có grant đổi role như CEO", chờ anh Nam
+-- quyết có siết thành "chỉ CEO thật đụng tới role ceo" hay không. Migration này KHÔNG phụ thuộc
 -- 0099 (is_ceo() có từ 0010); đánh số 0100 để không đụng số 0099 của PR #5.
 --
 -- Bỏ qua kiểm tra khi không có JWT (auth.role() null: kết nối thẳng bằng
