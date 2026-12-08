@@ -366,6 +366,16 @@ export function canResetStaffPassword(role: Role): boolean {
   return role === "ceo" || role === "technical";
 }
 
+// Tạo LIÊN KẾT đặt lại mật khẩu cho một người cụ thể (createPasswordResetLinkAction).
+// Như canResetStaffPassword, cộng thêm: tài khoản CEO chỉ CEO mới tạo được
+// liên kết. Trước đây luồng liên kết không kiểm đối tượng nên Kỹ thuật tạo
+// được liên kết vào tài khoản CEO — tức chiếm được tài khoản cao nhất. Luồng
+// PIN/mật khẩu tạm đã chặn việc này sẵn qua canResetStaffTarget.
+export function canCreateResetLinkFor(actorRole: Role, targetRole: Role): boolean {
+  if (!canResetStaffPassword(actorRole)) return false;
+  return targetRole !== "ceo" || actorRole === "ceo";
+}
+
 // Đặt lại mật khẩu/PIN cho một người cụ thể: người làm phải có quyền chung
 // (canResetStaffPassword) VÀ đối tượng phải có vai thấp hơn hẳn trong
 // ROLE_HIERARCHY. Không ai đặt lại được cho CEO, ngoại trừ chính CEO — nếu

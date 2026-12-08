@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireManager } from "@/lib/auth";
 import { emitNotifications } from "@/lib/notifications-emit";
-import { ROLE_LABELS, canChangeStaffRole, canResetStaffPassword } from "@/lib/roles";
+import { ROLE_LABELS, canChangeStaffRole, canCreateResetLinkFor, canResetStaffPassword } from "@/lib/roles";
 import { credentialRole } from "@/lib/ceo-grants";
 import type { ActionResult, Role } from "@/types";
 
@@ -333,19 +333,27 @@ export async function createPasswordResetLinkAction(
   if (!canResetStaffPassword(credentialRole(manager))) {
     return { ok: false, error: "Chỉ Tổng Giám Đốc và Kỹ thuật mới tạo được liên kết này" };
   }
+  // Đọc role đối tượng bằng admin client để RLS không làm "không thấy dòng"
+  // thành "được phép"; không tìm thấy hồ sơ thì từ chối.
+  const { data: targetProfile } = await supabaseAdmin
+    .from("profiles")
+    .select("role")
+    .eq("id", profileId)
+    .maybeSingle<{ role: Role }>();
+  if (!targetProfile) {
+    return { ok: false, error: "Không tìm thấy nhân viên" };
+  }
   // Quyền CEO được cấp theo tài khoản (0099) không bao giờ phủ tới tài khoản
   // của chính Tổng Giám Đốc: liên kết này là một đường vào tài khoản, nên
-  // người được cấp không được dùng nó để chiếm tài khoản CEO thật. Luồng PIN
+  // người được cấp không được dùng nó để chiếm tài khoản CEO thật (kể cả khi
+  // đã bật can_reset_credentials, lúc đó credentialRole trả "ceo"). Luồng PIN
   // đã chặn sẵn việc này qua canResetStaffTarget.
-  if (manager.has_ceo_grant) {
-    const { data: targetProfile } = await supabaseAdmin
-      .from("profiles")
-      .select("role")
-      .eq("id", profileId)
-      .maybeSingle<{ role: Role }>();
-    if (!targetProfile || targetProfile.role === "ceo") {
-      return { ok: false, error: "Bạn không có quyền tạo liên kết cho tài khoản này" };
-    }
+  if (manager.has_ceo_grant && targetProfile.role === "ceo") {
+    return { ok: false, error: "Bạn không có quyền tạo liên kết cho tài khoản này" };
+  }
+  // Tài khoản CEO: chỉ CEO mới tạo được liên kết (canCreateResetLinkFor).
+  if (!canCreateResetLinkFor(credentialRole(manager), targetProfile.role)) {
+    return { ok: false, error: "Chỉ Tổng Giám Đốc mới tạo được liên kết cho tài khoản Tổng Giám Đốc" };
   }
 
   // Email không nằm ở profiles mà ở auth.users, nên phải hỏi qua admin API.

@@ -49,6 +49,7 @@ import {
   SECONDARY_ROLE_ELIGIBLE_ROLES,
   canChangeStaffRole,
   canCoverReception,
+  canCreateResetLinkFor,
   isManagerRole,
 } from "@/lib/roles";
 import type { Branch, Profile, Role } from "@/types";
@@ -132,7 +133,9 @@ export default function StaffTable({
                     <span className="text-xs text-muted-foreground">—</span>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      {canResetPassword && <ResetPasswordButton member={member} />}
+                      {canCreateResetLinkFor(currentUserRole, member.role) && (
+                        <ResetPasswordButton member={member} />
+                      )}
                       {canResetPassword && <ResetPinPasswordButton member={member} />}
                       {canDeactivate && <DeactivateButton member={member} />}
                     </div>

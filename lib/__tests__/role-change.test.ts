@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { canChangeStaffRole } from "@/lib/roles";
+import { canChangeStaffRole, canCreateResetLinkFor } from "@/lib/roles";
 import type { Role } from "@/types";
 
 // Mirrors trigger profiles_role_change_ceo_only (0100_role_change_ceo_only.sql).
@@ -23,5 +23,24 @@ describe("canChangeStaffRole", () => {
     for (const role of nonCeo) {
       assert.equal(canChangeStaffRole(role, ME, OTHER), false, role);
     }
+  });
+});
+
+describe("canCreateResetLinkFor", () => {
+  it("only the CEO creates a reset link for a CEO account", () => {
+    assert.equal(canCreateResetLinkFor("ceo", "ceo"), true);
+    assert.equal(canCreateResetLinkFor("technical", "ceo"), false);
+    assert.equal(canCreateResetLinkFor("coo", "ceo"), false);
+  });
+
+  it("keeps CEO/technical able to create links for non-CEO accounts", () => {
+    assert.equal(canCreateResetLinkFor("ceo", "technical"), true);
+    assert.equal(canCreateResetLinkFor("technical", "teacher"), true);
+    assert.equal(canCreateResetLinkFor("technical", "technical"), true);
+  });
+
+  it("never lets other roles create links", () => {
+    assert.equal(canCreateResetLinkFor("coo", "teacher"), false);
+    assert.equal(canCreateResetLinkFor("training_director", "teacher"), false);
   });
 });
