@@ -106,6 +106,7 @@ export default async function AppShellLayout({
       <AppHeader
         fullName={profile.full_name}
         role={profile.role}
+        displayRole={profile.display_role}
         notifications={notifications}
         notificationsSeenAt={profile.notifications_seen_at}
       />

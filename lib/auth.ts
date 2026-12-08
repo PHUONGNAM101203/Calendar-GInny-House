@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { parseSupabaseSessionCookie } from "@/lib/supabase/jwt";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { canAccessManagerPage } from "@/lib/roles";
+import { withAuthRole, type CeoGrant } from "@/lib/ceo-grants";
 import type { Profile, Role } from "@/types";
 
 const PROFILE_COLUMNS =
@@ -66,6 +67,22 @@ async function ensureProfile(user: { id: string; email?: string | null }) {
   return existing ? toProfile(existing as ProfileRow) : null;
 }
 
+type ServerClient = Awaited<ReturnType<typeof createClient>>;
+
+// Quyền "như CEO" cấp theo tài khoản (0099_ceo_power_grants.sql). Hỏi qua
+// RPC my_ceo_grant(), vốn đọc auth.uid() từ JWT đã được PostgREST kiểm chữ
+// ký — không tin cookie. Lỗi bất kỳ (kể cả khi mã lên trước migration và hàm
+// chưa tồn tại) = không có quyền, để không bao giờ chặn đăng nhập.
+async function fetchCeoGrant(supabase: ServerClient): Promise<CeoGrant | null> {
+  try {
+    const { data, error } = await supabase.rpc("my_ceo_grant");
+    if (error || data === null || typeof data !== "object") return null;
+    return { can_reset_credentials: (data as { can_reset_credentials?: unknown }).can_reset_credentials === true };
+  } catch {
+    return null;
+  }
+}
+
 export const getSessionProfile = cache(async () => {
   const [supabase, cookieStore] = await Promise.all([createClient(), cookies()]);
   const hintUserId =
@@ -89,9 +106,11 @@ export const getSessionProfile = cache(async () => {
         data: { user },
       },
       prefetchedProfile,
+      prefetchedGrant,
     ] = await Promise.all([
       supabase.auth.getUser(),
       supabase.from("profiles").select(PROFILE_COLUMNS).eq("id", hintUserId).single(),
+      fetchCeoGrant(supabase),
     ]);
 
     if (!user) return null;
@@ -112,7 +131,10 @@ export const getSessionProfile = cache(async () => {
       : await ensureProfile(user);
     if (!resolved) return null;
 
-    return { ...resolved, email: user.email ?? "" };
+    // Unlike the prefetched profile (keyed by the unverified cookie hint),
+    // my_ceo_grant() reads auth.uid() from the same access token PostgREST
+    // verifies itself, so its answer always belongs to the token's user.
+    return withAuthRole({ ...resolved, email: user.email ?? "" }, prefetchedGrant);
   }
 
   const {
@@ -130,7 +152,7 @@ export const getSessionProfile = cache(async () => {
   const resolved = profile ? toProfile(profile as ProfileRow) : await ensureProfile(user);
   if (!resolved) return null;
 
-  return { ...resolved, email: user.email ?? "" };
+  return withAuthRole({ ...resolved, email: user.email ?? "" }, await fetchCeoGrant(supabase));
 });
 
 export async function requireProfile() {

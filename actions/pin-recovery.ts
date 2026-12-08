@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { requireManager, requireProfile } from "@/lib/auth";
+import { credentialRole } from "@/lib/ceo-grants";
 import {
   changeOwnPin,
   getRecoveryStep,
@@ -119,7 +120,7 @@ export async function resetStaffPinAction(profileId: string): Promise<ActionResu
   try {
     const result = await resetStaffPin(deps, {
       actorId: manager.id,
-      actorRole: manager.role,
+      actorRole: credentialRole(manager),
       targetId: profileId,
       ip: await clientIp(),
     });
@@ -141,7 +142,7 @@ export async function resetStaffPasswordAction(input: unknown): Promise<ActionRe
   try {
     const result = await resetStaffPassword(deps, {
       actorId: manager.id,
-      actorRole: manager.role,
+      actorRole: credentialRole(manager),
       targetId: parsed.data.profile_id,
       password: parsed.data.password,
       ip: await clientIp(),

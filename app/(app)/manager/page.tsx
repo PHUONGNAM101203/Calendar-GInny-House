@@ -6,6 +6,7 @@ import {
   type OverviewRangeSpec,
 } from "@/lib/attendance";
 import { requireManager } from "@/lib/auth";
+import { credentialRole } from "@/lib/ceo-grants";
 import { getBranches } from "@/lib/branches";
 import {
   MANAGER_GROUP_META,
@@ -521,6 +522,7 @@ export default async function ManagerPage({
               branches={branches}
               currentUserId={manager.id}
               currentUserRole={manager.role}
+              credentialUserRole={credentialRole(manager)}
             />
           </CardContent>
         </Card>

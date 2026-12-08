@@ -17,11 +17,14 @@ import type { Role } from "@/types";
 export default function AppHeader({
   fullName,
   role,
+  displayRole,
   notifications,
   notificationsSeenAt,
 }: {
   fullName: string;
   role: Role;
+  /** Chức danh thật để hiển thị — khác `role` khi tài khoản được cấp quyền CEO (0099). */
+  displayRole: Role;
   notifications: AppNotification[];
   notificationsSeenAt: string | null;
 }) {
@@ -59,7 +62,7 @@ export default function AppHeader({
         <ThemeToggle />
         <NotificationsBell notifications={notifications} lastSeenAt={notificationsSeenAt} />
 
-        <UserMenu fullName={fullName} role={role} />
+        <UserMenu fullName={fullName} role={role} displayRole={displayRole} />
       </div>
     </header>
   );

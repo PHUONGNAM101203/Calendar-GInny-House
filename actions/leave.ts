@@ -63,7 +63,7 @@ export async function requestLeaveAction(input: unknown): Promise<ActionResult> 
   // web-push's HTTP call to the push service completes. after() registers
   // it with the platform's waitUntil so it's guaranteed to finish.
   after(() =>
-    sendPushToLeaveApprovers(profile.role, {
+    sendPushToLeaveApprovers(profile.display_role, {
       title: "Đơn nghỉ phép mới",
       body: `${profile.full_name} vừa gửi đơn xin nghỉ phép`,
       url: "/leave",
