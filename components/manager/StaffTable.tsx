@@ -47,6 +47,7 @@ import {
   ROLE_LABELS,
   SECONDARY_ROLE_BY_PRIMARY,
   SECONDARY_ROLE_ELIGIBLE_ROLES,
+  canChangeStaffRole,
   canCoverReception,
   isManagerRole,
 } from "@/lib/roles";
@@ -120,7 +121,11 @@ export default function StaffTable({
                 )}
               </td>
               <td className="px-4 py-2 text-muted-foreground max-lg:hidden">{member.phone || "—"}</td>
-              <RoleAndBranchCells member={member} branches={branches} />
+              <RoleAndBranchCells
+                member={member}
+                branches={branches}
+                canChangeRole={canChangeStaffRole(currentUserRole, currentUserId, member.id)}
+              />
               {(canDeactivate || canResetPassword) && (
                 <td className="px-4 py-2 max-lg:block max-lg:px-0 max-lg:py-0">
                   {member.id === currentUserId ? (
@@ -363,9 +368,13 @@ function DeactivateButton({ member }: { member: StaffRow }) {
 function RoleAndBranchCells({
   member,
   branches,
+  canChangeRole,
 }: {
   member: StaffRow;
   branches: Branch[];
+  // Chỉ Tổng Giám Đốc đổi được vai trò, và không cho tự đổi của chính mình
+  // (canChangeStaffRole; DB chặn thật ở 0100).
+  canChangeRole: boolean;
 }) {
   const [role, setRole] = useState<Role>(member.role);
   const [secondaryRole, setSecondaryRole] = useState<Role | null>(member.secondary_role);
@@ -445,7 +454,7 @@ function RoleAndBranchCells({
   return (
     <>
       <td className="px-4 py-2 max-lg:block max-lg:px-0 max-lg:py-0">
-        <Select value={role} onValueChange={handleRoleChange} disabled={isPending}>
+        <Select value={role} onValueChange={handleRoleChange} disabled={isPending || !canChangeRole}>
           <SelectTrigger size="sm" className="w-44 max-lg:w-full">
             <SelectValue />
           </SelectTrigger>

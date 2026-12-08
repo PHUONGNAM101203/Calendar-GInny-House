@@ -200,6 +200,17 @@ export function isCeo(role: Role): boolean {
   return role === "ceo";
 }
 
+// Ai được đổi vai trò (profiles.role) của một người: chỉ Tổng Giám Đốc, và
+// không ai tự đổi vai trò của chính mình. Trước đây mọi quản lý (coo, giám
+// đốc đào tạo, kỹ thuật) đổi được role của bất kỳ ai kể cả chính mình — tức
+// tự nâng lên ceo được. Đây chỉ là lớp giao diện/thông báo; ranh giới thật là
+// trigger profiles_role_change_ceo_only (0100_role_change_ceo_only.sql), dùng
+// is_ceo() — giữ hai bên khớp nhau. Người được cấp quyền CEO theo tài khoản
+// (0099, PR #5) có role phân quyền "ceo" nên tự động được, giống phía DB.
+export function canChangeStaffRole(actorRole: Role, actorId: string, targetId: string): boolean {
+  return actorRole === "ceo" && actorId !== targetId;
+}
+
 // Shift-request approval: CEO approves anyone; coo/training_director/hr only
 // their own group (dynamically, via group_permissions). Mirrors
 // can_approve_shift_request() in 0048_group_permissions_sql_functions.sql
